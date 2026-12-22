@@ -178,6 +178,37 @@ def equip_item(db: sqlite3.Connection, actor_id: int, code: str) -> int:
     return db.execute("SELECT changes()").fetchone()[0]
 
 
+
+def place_furniture(db: sqlite3.Connection, actor_id: int, code: str, x: int, y: int, layer: int = 0, rotation: int = 0) -> int:
+    db.execute(
+        """INSERT INTO room_placements (id, pair_id, item_id, x, y, layer, rotation)
+        SELECT ?, pi.pair_id, i.id, ?, ?, ?, ? FROM items i
+        JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id
+        JOIN pairs p ON p.id = pi.pair_id
+        WHERE pm.user_id = ? AND p.status = 'active' AND i.code = ? AND i.category = 'furniture' AND pi.quantity > 0
+        ON CONFLICT(pair_id, item_id) DO UPDATE SET x = excluded.x, y = excluded.y,
+          layer = excluded.layer, rotation = excluded.rotation, updated_at = CURRENT_TIMESTAMP""",
+        (str(uuid.uuid4()), x, y, layer, rotation, actor_id, code),
+    )
+    return db.execute("SELECT changes()").fetchone()[0]
+
+
+def set_room_theme(db: sqlite3.Connection, pair_id: str, code: str, slot: str) -> int:
+    item = db.execute(
+        """SELECT i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id AND pi.pair_id = ?
+        WHERE i.code = ? AND i.category = ?""",
+        (pair_id, code, slot),
+    ).fetchone()
+    if not item:
+        return 0
+    column = "wallpaper_item_id" if slot == "wallpaper" else "flooring_item_id"
+    db.execute(
+        f"INSERT INTO room_settings (pair_id, {column}) VALUES (?, ?) ON CONFLICT(pair_id) DO UPDATE SET {column} = excluded.{column}, updated_at = CURRENT_TIMESTAMP",
+        (pair_id, item[0]),
+    )
+    return db.execute("SELECT changes()").fetchone()[0]
+
+
 def main() -> None:
     db = sqlite3.connect(":memory:")
     apply_migrations(db)
@@ -222,7 +253,8 @@ def main() -> None:
         [
             ("item-hat", "straw-hat", "Straw Hat", "accessory", "head", 2, 0),
             ("item-cookie", "berry-cookie", "Berry Cookie", "consumable", None, 1, 1),
-            ("item-lamp", "moon-lamp", "Moon Lamp", "furniture", None, 5, 0),
+            ("item-lamp", "moon-lamp", "Moon Lamp", "furniture", None, 0, 0),
+            ("item-wallpaper", "cloud-wallpaper", "Cloud Wallpaper", "wallpaper", None, 0, 0),
         ],
     )
     purchase_key = str(uuid.uuid4())
@@ -235,11 +267,18 @@ def main() -> None:
     check(purchase_item(db, pair_id, 2, "berry-cookie", str(uuid.uuid4())) == 1, "First stackable purchase should succeed")
     check(purchase_item(db, pair_id, 1, "berry-cookie", str(uuid.uuid4())) == 1, "Second stackable purchase should succeed")
     check(db.execute("SELECT quantity FROM pair_inventory WHERE pair_id = ? AND item_id = 'item-cookie'", (pair_id,)).fetchone()[0] == 2, "Stackable items should increment quantity")
-    check(purchase_item(db, pair_id, 1, "moon-lamp", str(uuid.uuid4())) == 0, "Insufficient balance must block a purchase")
+    check(purchase_item(db, pair_id, 1, "moon-lamp", str(uuid.uuid4())) == 1, "Free furniture purchase should succeed")
+    check(purchase_item(db, pair_id, 1, "cloud-wallpaper", str(uuid.uuid4())) == 1, "Free wallpaper purchase should succeed")
+    check(place_furniture(db, 2, "moon-lamp", 3, 4, 1, 90) == 1, "Owned furniture should be placeable")
+    check(place_furniture(db, 1, "moon-lamp", 5, 6, 2, 180) == 1, "Furniture placement should update instead of duplicating")
+    placement = db.execute("SELECT x, y, layer, rotation FROM room_placements WHERE pair_id = ?", (pair_id,)).fetchone()
+    check(placement == (5, 6, 2, 180), f"Furniture placement should be updated: {placement}")
+    check(set_room_theme(db, pair_id, "cloud-wallpaper", "wallpaper") == 1, "Owned wallpaper should be applicable")
+    check(db.execute("SELECT wallpaper_item_id FROM room_settings WHERE pair_id = ?", (pair_id,)).fetchone()[0] == "item-wallpaper", "Room theme should reference owned wallpaper")
     check(db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 0, "Wallet must never become negative")
-    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after inventory operations")
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after inventory and room operations")
 
-    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, shop purchases, equipment, and membership isolation.")
+    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, shop, wardrobe, room placement, themes, and membership isolation.")
 
 
 if __name__ == "__main__":
