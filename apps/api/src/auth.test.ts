@@ -16,7 +16,9 @@ async function makeInitData(botToken: string, authDate: number): Promise<string>
     query_id: "AAExample",
     user: JSON.stringify({ id: 123456789, first_name: "Mochi", username: "mochi_user" })
   });
-  const checkString = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("\n");
+  const entries: [string, string][] = [];
+  params.forEach((value, key) => entries.push([key, value]));
+  const checkString = entries.sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("\n");
   const secret = await sign(botToken, new TextEncoder().encode("WebAppData"));
   params.set("hash", toHex(await sign(checkString, new Uint8Array(secret))));
   return params.toString();
