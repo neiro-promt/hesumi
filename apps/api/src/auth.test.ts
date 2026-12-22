@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verifyTelegramInitData } from "./index";
+import { verifySession, verifyTelegramInitData } from "./index";
 
 async function sign(value: string, keyBytes: Uint8Array): Promise<ArrayBuffer> {
   const key = await crypto.subtle.importKey("raw", new Uint8Array(keyBytes).buffer, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -48,5 +48,33 @@ describe("Telegram initData verification", () => {
     const now = 1_800_000_000;
     const initData = await makeInitData("test-token", now - 10);
     await expect(verifyTelegramInitData(initData, "another-token", now)).rejects.toThrow("Invalid signature");
+  });
+});
+
+describe("signed API sessions", () => {
+  async function makeToken(payload: { sub: string; exp: number }, secret: string): Promise<string> {
+    const encoded = btoa(JSON.stringify(payload)).replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(encoded));
+    const hex = [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    return encoded + "." + hex;
+  }
+
+  it("accepts a valid session and returns its Telegram subject", async () => {
+    const token = await makeToken({ sub: "123456789", exp: 2_000_000_000 }, "session-secret");
+    await expect(verifySession(token, "session-secret", 1_900_000_000)).resolves.toEqual({
+      telegramId: "123456789",
+      expiresAt: 2_000_000_000
+    });
+  });
+
+  it("rejects expired sessions", async () => {
+    const token = await makeToken({ sub: "123456789", exp: 100 }, "session-secret");
+    await expect(verifySession(token, "session-secret", 101)).rejects.toThrow("Expired session");
+  });
+
+  it("rejects tampered sessions", async () => {
+    const token = await makeToken({ sub: "123456789", exp: 2_000_000_000 }, "session-secret");
+    await expect(verifySession(token + "0", "session-secret", 1_900_000_000)).rejects.toThrow();
   });
 });
