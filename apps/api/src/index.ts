@@ -257,8 +257,8 @@ async function handleShopCatalog(env: Env, session: Session): Promise<Response> 
   ).bind(session.telegramId).first<{ id: string; balance: number }>();
   if (!pair) return json({ error: "An active pair is required" }, 409);
   const items = await env.DB.prepare(
-    "SELECT id, code, name, description, category, slot, price_coins, rarity, asset_key, metadata_json FROM items WHERE active = 1 ORDER BY category, price_coins, name"
-  ).all();
+    "SELECT i.id, i.code, i.name, i.description, i.category, i.slot, i.price_coins, i.rarity, i.asset_key, i.metadata_json, COALESCE(pi.quantity, 0) AS owned_quantity FROM items i LEFT JOIN pair_inventory pi ON pi.item_id = i.id AND pi.pair_id = ? WHERE i.active = 1 ORDER BY i.category, i.price_coins, i.name"
+  ).bind(pair.id).all();
   return json({ items: items.results, balance: pair.balance });
 }
 
