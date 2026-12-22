@@ -144,6 +144,40 @@ async function handleAcceptInvite(request: Request, env: Env, session: Session):
 }
 
 
+
+async function handlePetCare(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { action?: unknown; idempotencyKey?: unknown };
+  try { body = await request.json() as { action?: unknown; idempotencyKey?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (!["feed", "play", "rest"].includes(String(body.action))) return json({ error: "Unknown care action" }, 400);
+  if (typeof body.idempotencyKey !== "string" || !/^[0-9a-f-]{36}$/i.test(body.idempotencyKey)) return json({ error: "Invalid idempotency key" }, 400);
+
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const action = body.action as "feed" | "play" | "rest";
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO pet_actions (idempotency_key, pair_id, actor_user_id, action) SELECT ?, p.id, ?, ? FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND NOT EXISTS (SELECT 1 FROM pet_actions recent WHERE recent.pair_id = p.id AND recent.action = ? AND recent.created_at > datetime('now', '-30 seconds')) AND (SELECT COUNT(*) FROM pet_actions daily WHERE daily.pair_id = p.id AND daily.created_at >= datetime('now', 'start of day')) < 20"
+    ).bind(body.idempotencyKey, user.id, action, user.id, action),
+    env.DB.prepare(
+      "UPDATE pets SET hunger = MIN(100, MAX(0, hunger + CASE ? WHEN 'feed' THEN 20 WHEN 'rest' THEN -5 ELSE 0 END)), happiness = MIN(100, MAX(0, happiness + CASE ? WHEN 'play' THEN 20 WHEN 'feed' THEN 2 ELSE 0 END)), energy = MIN(100, MAX(0, energy + CASE ? WHEN 'rest' THEN 25 WHEN 'play' THEN -10 ELSE 0 END)), xp = xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END, level = MAX(level, CAST((xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END) / 100 AS INTEGER) + 1), updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
+    ).bind(action, action, action, action, action, body.idempotencyKey),
+    env.DB.prepare(
+      "INSERT INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, pair_id, actor_user_id, 1, 'pet_action:' || action, 'pet-action:' || idempotency_key FROM pet_actions WHERE idempotency_key = ?"
+    ).bind(crypto.randomUUID(), body.idempotencyKey),
+    env.DB.prepare(
+      "UPDATE wallets SET balance = balance + 1, updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
+    ).bind(body.idempotencyKey)
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Care action is on cooldown, daily limit reached, or the pair is not active" }, 429);
+  }
+
+  const state = await env.DB.prepare(
+    "SELECT pet.name, pet.stage, pet.level, pet.xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
+  ).bind(body.idempotencyKey).first<Record<string, unknown>>();
+  return json({ pet: state, action });
+}
+
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
@@ -187,6 +221,7 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
       if (request.method === "GET" && url.pathname === "/api/pairs/me") return handleMyPair(env, session);
+      if (request.method === "POST" && url.pathname === "/api/pet/care") return handlePetCare(request, env, session);
     }
     return json({ error: "Not found" }, 404);
   }
