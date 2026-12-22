@@ -210,8 +210,8 @@ async function handleCompleteQuest(request: Request, env: Env, session: Session)
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
   const quest = await env.DB.prepare(
-    "SELECT q.id, q.required_action FROM quests q WHERE q.code = ? AND q.active = 1"
-  ).bind(body.code).first<{ id: string; required_action: string | null }>();
+    "SELECT q.id, q.required_action, q.reward_xp, q.reward_coins FROM quests q WHERE q.code = ? AND q.active = 1"
+  ).bind(body.code).first<{ id: string; required_action: string | null; reward_xp: number; reward_coins: number }>();
   if (!quest) return json({ error: "Quest not found" }, 404);
   const pair = await env.DB.prepare(
     "SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'"
@@ -225,7 +225,9 @@ async function handleCompleteQuest(request: Request, env: Env, session: Session)
     if (!performed) return json({ error: "Complete the required care action first" }, 409);
   }
 
-  const completionKey = "quest:" + pair.id + ":" + body.code + ":" + new Date().toISOString().slice(0, 10);
+  const day = await env.DB.prepare("SELECT date('now') AS day").first<{ day: string }>();
+  if (!day) return json({ error: "Could not determine quest day" }, 503);
+  const completionKey = "quest:" + pair.id + ":" + body.code + ":" + day.day;
   const results = await env.DB.batch([
     env.DB.prepare(
       "INSERT OR IGNORE INTO quest_completions (id, quest_id, pair_id, completed_by, idempotency_key) SELECT ?, q.id, pm.pair_id, ?, ? FROM quests q JOIN pair_members pm ON pm.user_id = ? JOIN pairs p ON p.id = pm.pair_id WHERE q.code = ? AND q.active = 1 AND p.status = 'active' AND (? IS NULL OR EXISTS (SELECT 1 FROM pet_actions pa WHERE pa.pair_id = pm.pair_id AND pa.action = q.required_action AND pa.created_at >= datetime('now', 'start of day')))"
@@ -245,7 +247,7 @@ async function handleCompleteQuest(request: Request, env: Env, session: Session)
   const state = await env.DB.prepare(
     "SELECT pet.level AS pet_level, pet.xp AS pet_xp, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = ?"
   ).bind(pair.id).first<Record<string, unknown>>();
-  return json({ completed: body.code, rewards: { xp: 5, coins: 3 }, state });
+  return json({ completed: body.code, rewards: { xp: quest.reward_xp, coins: quest.reward_coins }, state });
 }
 
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
