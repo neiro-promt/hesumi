@@ -18,3 +18,19 @@ h1{font-size:clamp(35px,10vw,46px);line-height:1.05;letter-spacing:-1.8px;margin
 .action-panel{padding-top:22px}.primary-button{border:0;width:100%;height:54px;border-radius:14px;background:#f0c58f;color:#34243b;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;font-weight:500;letter-spacing:1px;display:flex;align-items:center;justify-content:center;gap:12px;box-shadow:0 7px 22px #09071355;cursor:pointer}.primary-button:active{transform:translateY(1px)}.primary-button span{font-size:16px}
 .status-message{min-height:30px;text-align:center;font-size:11px;line-height:1.5;color:#a9a0b7;margin:12px 8px 0}
 footer{margin-top:auto;padding-top:24px;text-align:center;color:#716a82;font-size:8px}footer span{color:#d7a96d;margin:0 6px}
+
+button:disabled{opacity:.55;cursor:not-allowed}
+.pair-panel{padding:18px;border:1px solid #55445f;border-radius:18px;background:#282238aa}
+.panel-title{margin:0 0 9px;color:#f3c6a9;font:10px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1.3px}
+.panel-copy{margin:0 0 16px;color:#b9b1c8;font-size:12px;line-height:1.55}
+.or-divider{display:flex;align-items:center;gap:12px;margin:17px 0;color:#81778e;font:9px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1px}
+.or-divider:before,.or-divider:after{content:"";height:1px;flex:1;background:#51465c}
+.pair-panel input{width:100%;height:46px;padding:0 13px;border:1px solid #5b5065;border-radius:11px;background:#1c1929;color:#fff0e4;font:11px ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
+.pair-panel input:focus{border-color:#d6a77e}
+.pair-panel input::placeholder{color:#81778e}
+.secondary-button{width:100%;height:46px;margin-top:10px;border:1px solid #766078;border-radius:11px;background:#42334c;color:#f6ddce;font:10px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1px;cursor:pointer}
+.invite-code{margin:0 0 12px;padding:15px 8px;border:1px dashed #9a7d8f;border-radius:11px;background:#1c1929;color:#ffe1c5;text-align:center;font:13px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1.4px;overflow-wrap:anywhere;user-select:all}
+.member-list{display:grid;gap:9px;margin:13px 0 16px}
+.member{display:flex;align-items:center;gap:9px;color:#f5e5db;font-size:13px}
+.member-dot{color:#e8bc88}
+.member small{margin-left:auto;color:#9e91a9;font:8px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1px}
