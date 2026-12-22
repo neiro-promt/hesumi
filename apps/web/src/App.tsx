@@ -13,6 +13,7 @@ type Pair = {
   hunger?: number;
   happiness?: number;
   energy?: number;
+  coins?: number;
 };
 type Member = { first_name: string; username: string | null; role: string };
 
@@ -135,6 +136,27 @@ export default function App() {
     }
   };
 
+
+  const careForPet = async (action: "feed" | "play" | "rest") => {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const response = await fetch(apiBase + "/api/pet/care", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ action, idempotencyKey: crypto.randomUUID() })
+      });
+      const data = await response.json() as { pet?: Record<string, unknown>; error?: string };
+      if (!response.ok || !data.pet) throw new Error(data.error ?? "Could not care for your companion");
+      setPair((current) => current ? { ...current, ...data.pet } as Pair : current);
+      setMessage(action === "feed" ? "Mochi enjoyed a little snack. +1 coin, +3 XP." : action === "play" ? "A little playtime! Mochi is happier. +1 coin, +4 XP." : "Mochi is resting peacefully. +1 coin, +2 XP.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not complete that action.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copyInvite = async () => {
     if (!inviteCode) return;
     try {
@@ -184,7 +206,19 @@ export default function App() {
           <div className="pair-panel">
             <p className="panel-title">YOUR LITTLE TEAM</p>
             <div className="member-list">{members.map((member) => <div className="member" key={member.role}><span className="member-dot">✦</span><span>{member.first_name}</span><small>{member.role === "owner" ? "CREATOR" : "PARTNER"}</small></div>)}</div>
-            <p className="panel-copy">Your shared world is active. More ways to care for Mochi are coming next.</p>
+
+            <div className="pet-stats">
+              <div><span>HUNGER</span><strong>{pair.hunger ?? 80}%</strong><i><b style={{ width: (pair.hunger ?? 80) + "%" }} /></i></div>
+              <div><span>HAPPINESS</span><strong>{pair.happiness ?? 80}%</strong><i><b style={{ width: (pair.happiness ?? 80) + "%" }} /></i></div>
+              <div><span>ENERGY</span><strong>{pair.energy ?? 80}%</strong><i><b style={{ width: (pair.energy ?? 80) + "%" }} /></i></div>
+            </div>
+            <div className="coin-line">✦ {pair.coins ?? 0} COINS <span>·</span> {pair.pet_xp ?? 0} XP</div>
+            <div className="care-actions">
+              <button onClick={() => careForPet("feed")} disabled={busy}>FEED <span>♡</span></button>
+              <button onClick={() => careForPet("play")} disabled={busy}>PLAY <span>✦</span></button>
+              <button onClick={() => careForPet("rest")} disabled={busy}>REST <span>☾</span></button>
+            </div>
+            <p className="panel-copy">Small acts of care help your companion grow. Each action has a cooldown and daily limit.</p>
           </div>
         )}
         <p className="status-message" role="status">{message}</p>
