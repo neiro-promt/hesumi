@@ -12,7 +12,7 @@ Hesumi is a Telegram Mini App social RPG about two people raising one shared com
 - Shared pet care actions (feed, play, rest), XP, coins and server-side cooldown/daily limits.
 - Daily pair quests with action prerequisites and idempotent shared rewards.
 - Server-side level progression and configurable egg → baby → child → teen → adult stage thresholds.
-- Shared item catalog, coin purchases, inventory and pet equipment slots.
+- Shared item catalog, coin purchases, inventory, pet equipment and room placement/theme storage.
 - GitHub Actions typecheck, unit tests and production build.
 
 This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
@@ -108,10 +108,14 @@ All pair and pet routes require `Authorization: Bearer <session>`.
 | GET | `/api/wardrobe` | Read owned wearable items and equipment |
 | POST | `/api/wardrobe/equip` | Equip an owned clothing/accessory item |
 | POST | `/api/wardrobe/unequip` | Remove an equipped slot item |
+| GET | `/api/room` | Read shared room furniture and theme |
+| POST | `/api/room/place` | Place or reposition owned furniture on the room grid |
+| POST | `/api/room/remove` | Remove a furniture placement |
+| POST | `/api/room/theme` | Set or clear an owned wallpaper/flooring item |
 
 Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
 
-Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment must already exist in the shared inventory.
+Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation.
 
 ## Security notes
 
