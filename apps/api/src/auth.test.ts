@@ -44,6 +44,12 @@ describe("Telegram initData verification", () => {
     await expect(verifyTelegramInitData("auth_date=1&hash=00&user=%7B%22id%22%3A1%7D", "test-token", 1000)).rejects.toThrow("Expired initData");
   });
 
+  it("rejects duplicate initData fields", async () => {
+    const now = 1_800_000_000;
+    const initData = await makeInitData("test-token", now - 10);
+    await expect(verifyTelegramInitData(initData + "&auth_date=" + (now - 10), "test-token", now)).rejects.toThrow("Duplicate initData field");
+  });
+
   it("rejects a payload signed with a different bot token", async () => {
     const now = 1_800_000_000;
     const initData = await makeInitData("test-token", now - 10);
