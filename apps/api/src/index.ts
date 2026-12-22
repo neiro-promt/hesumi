@@ -516,12 +516,6 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
 
 
 
-async function writeAdminAudit(env: Env, adminTelegramId: string, action: string, targetType: string, targetId: string, reason: string | null, metadata: Record<string, unknown> = {}): Promise<void> {
-  await env.DB.prepare(
-    "INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).bind(crypto.randomUUID(), adminTelegramId, action, targetType, targetId, reason, JSON.stringify(metadata)).run();
-}
-
 async function handleAdminOverview(env: Env): Promise<Response> {
   const stats = await env.DB.prepare(
     "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships"
@@ -581,6 +575,15 @@ async function handleAdminEvolution(request: Request, env: Env, adminTelegramId:
   if (typeof body.stage !== "string" || !["egg", "baby", "child", "teen", "adult"].includes(body.stage)) return json({ error: "Invalid evolution stage" }, 400);
   if (!Number.isInteger(body.minLevel) || (body.minLevel as number) < 1 || (body.minLevel as number) > 1000) return json({ error: "Invalid minimum level" }, 400);
   const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const existingStages = await env.DB.prepare("SELECT stage, min_level FROM evolution_stages WHERE species = ?").bind(body.species).all<{ stage: string; min_level: number }>();
+  const order = ["egg", "baby", "child", "teen", "adult"];
+  const proposed = order.indexOf(body.stage);
+  for (const stage of existingStages.results) {
+    const index = order.indexOf(stage.stage);
+    if ((index < proposed && stage.min_level >= (body.minLevel as number)) || (index > proposed && stage.min_level <= (body.minLevel as number))) {
+      return json({ error: "Evolution thresholds must increase from egg to adult" }, 400);
+    }
+  }
   const results = await env.DB.batch([
     env.DB.prepare("UPDATE evolution_stages SET min_level = ? WHERE species = ? AND stage = ?").bind(body.minLevel, body.species, body.stage),
     env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_evolution_stage', 'evolution_stage', ?, ?, ? WHERE changes() = 1")
