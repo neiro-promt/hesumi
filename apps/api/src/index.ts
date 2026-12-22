@@ -303,7 +303,7 @@ async function handleWardrobe(env: Env, session: Session): Promise<Response> {
   ).bind(session.telegramId).first<{ id: string }>();
   if (!pair) return json({ error: "An active pair is required" }, 409);
   const inventory = await env.DB.prepare(
-    "SELECT i.id, i.code, i.name, i.description, i.category, i.slot, i.rarity, i.asset_key, pi.quantity, CASE WHEN e.item_id IS NULL THEN 0 ELSE 1 END AS equipped FROM pair_inventory pi JOIN items i ON i.id = pi.item_id LEFT JOIN pet_equipment e ON e.pair_id = pi.pair_id AND e.item_id = pi.item_id WHERE pi.pair_id = ? ORDER BY i.category, i.name"
+    "SELECT i.id, i.code, i.name, i.description, i.category, i.slot, i.rarity, i.asset_key, pi.quantity, CASE WHEN e.item_id IS NULL THEN 0 ELSE 1 END AS equipped FROM pair_inventory pi JOIN items i ON i.id = pi.item_id LEFT JOIN pet_equipment e ON e.pair_id = pi.pair_id AND e.item_id = pi.item_id WHERE pi.pair_id = ? AND i.category IN ('clothing', 'accessory') ORDER BY i.category, i.name"
   ).bind(pair.id).all();
   const equipment = await env.DB.prepare(
     "SELECT e.slot, i.code, i.name, i.asset_key FROM pet_equipment e JOIN items i ON i.id = e.item_id WHERE e.pair_id = ? ORDER BY e.slot"
@@ -318,7 +318,7 @@ async function handleEquip(request: Request, env: Env, session: Session): Promis
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
   const result = await env.DB.prepare(
-    "INSERT INTO pet_equipment (pair_id, slot, item_id) SELECT pi.pair_id, i.slot, i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id WHERE pm.user_id = ? AND i.code = ? AND i.active = 1 AND i.category IN ('clothing', 'accessory') AND i.slot IS NOT NULL AND pi.quantity > 0 ON CONFLICT(pair_id, slot) DO UPDATE SET item_id = excluded.item_id, equipped_at = CURRENT_TIMESTAMP"
+    "INSERT INTO pet_equipment (pair_id, slot, item_id) SELECT pi.pair_id, i.slot, i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id JOIN pairs p ON p.id = pi.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND i.code = ? AND i.active = 1 AND i.category IN ('clothing', 'accessory') AND i.slot IS NOT NULL AND pi.quantity > 0 ON CONFLICT(pair_id, slot) DO UPDATE SET item_id = excluded.item_id, equipped_at = CURRENT_TIMESTAMP"
   ).bind(user.id, body.itemCode).run();
   if (result.meta.changes !== 1) return json({ error: "Item is not owned or cannot be equipped" }, 409);
   return handleWardrobe(env, session);
