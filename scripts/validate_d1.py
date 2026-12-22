@@ -16,7 +16,7 @@ def check(condition: bool, message: str) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 9, f"Expected 9 migrations, found {len(migrations)}")
+    check(len(migrations) == 10, f"Expected 10 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -258,6 +258,21 @@ def evaluate_achievements(db: sqlite3.Connection, pair_id: str) -> None:
     db.commit()
 
 
+
+def apply_needs_decay(db: sqlite3.Connection, pair_id: str) -> int:
+    db.execute(
+        """UPDATE pets SET
+          hunger = MAX(0, hunger - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) * 4),
+          happiness = MAX(0, happiness - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER)),
+          energy = MIN(100, energy + CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) * 2),
+          last_needs_update_at = datetime(COALESCE(last_needs_update_at, created_at), '+' || CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) || ' hours'),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE pair_id = ? AND CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) > 0""",
+        (pair_id,),
+    )
+    return db.execute("SELECT changes()").fetchone()[0]
+
+
 def main() -> None:
     db = sqlite3.connect(":memory:")
     apply_migrations(db)
@@ -265,7 +280,10 @@ def main() -> None:
     db.execute("INSERT INTO users (id, telegram_id, first_name) VALUES (1, '1001', 'Owner'), (2, '1002', 'Partner'), (3, '1003', 'Other')")
     pair_id = str(uuid.uuid4())
     create_pair(db, pair_id, 1, str(uuid.uuid4()), "invite-hash")
-    db.execute("UPDATE pets SET xp = 97 WHERE pair_id = ?", (pair_id,))
+    db.execute("UPDATE pets SET xp = 97, hunger = 50, happiness = 80, energy = 20, last_needs_update_at = datetime('now', '-3 hours') WHERE pair_id = ?", (pair_id,))
+    check(apply_needs_decay(db, pair_id) == 1, "Elapsed pet needs should decay on access")
+    check(db.execute("SELECT hunger, happiness, energy FROM pets WHERE pair_id = ?", (pair_id,)).fetchone() == (38, 77, 26), "Needs should decay/recover at the configured hourly rates")
+    check(apply_needs_decay(db, pair_id) == 0, "Repeated reads within the same hour must not decay twice")
 
     check(accept_invite(db, pair_id, 2, "invite-hash") == 1, "Partner invitation should be accepted")
     db.execute(
@@ -278,7 +296,7 @@ def main() -> None:
     check(care(db, pair_id, 2, "feed", action_key) == 1, "First care action should be inserted")
     check(care(db, pair_id, 2, "feed", action_key) == 0, "Retry must not insert a duplicate care action")
     pet = db.execute("SELECT hunger, xp, level, stage FROM pets WHERE pair_id = ?", (pair_id,)).fetchone()
-    check(pet == (0, 100, 2, "baby"), f"Care action should update needs and trigger evolution: {pet}")
+    check(pet == (18, 100, 2, "baby"), f"Care action should update needs and trigger evolution: {pet}")
     check(db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 1, "Care retry must not duplicate coins")
 
     day = db.execute("SELECT date('now')").fetchone()[0]
@@ -387,7 +405,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1 SQL integration checks passed: migrations, pairs, care, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard, moderation and audit.")
+    print("D1 SQL integration checks passed: migrations, pairs, care, lazy needs decay, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard, moderation and audit.")
 
 
 if __name__ == "__main__":

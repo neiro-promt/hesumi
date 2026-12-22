@@ -121,7 +121,7 @@ async function handleCreatePair(env: Env, session: Session): Promise<Response> {
     batch = await env.DB.batch([
     env.DB.prepare("INSERT INTO pairs (id, invite_code_hash, invite_expires_at) VALUES (?, ?, datetime('now', '+7 days'))").bind(pairId, inviteHash),
     env.DB.prepare("INSERT INTO pair_members (pair_id, user_id, role) VALUES (?, ?, 'owner')").bind(pairId, user.id),
-    env.DB.prepare("INSERT INTO pets (id, pair_id, name, species, stage) VALUES (?, ?, 'Mochi', 'sproutling', 'egg')").bind(crypto.randomUUID(), pairId),
+    env.DB.prepare("INSERT INTO pets (id, pair_id, name, species, stage, last_needs_update_at) VALUES (?, ?, 'Mochi', 'sproutling', 'egg', CURRENT_TIMESTAMP)").bind(crypto.randomUUID(), pairId),
     env.DB.prepare("INSERT INTO wallets (pair_id, balance) VALUES (?, 0)").bind(pairId)
     ]);
   } catch {
@@ -157,6 +157,13 @@ async function handleAcceptInvite(request: Request, env: Env, session: Session):
 
 
 
+
+async function applyPetNeedsDecay(env: Env, pairId: string): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE pets SET hunger = MAX(0, hunger - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) * 4), happiness = MAX(0, happiness - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER)), energy = MIN(100, energy + CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) * 2), last_needs_update_at = datetime(COALESCE(last_needs_update_at, created_at), '+' || CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) || ' hours'), updated_at = CURRENT_TIMESTAMP WHERE pair_id = ? AND CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) > 0"
+  ).bind(pairId).run();
+}
+
 async function handlePetCare(request: Request, env: Env, session: Session): Promise<Response> {
   let body: { action?: unknown; idempotencyKey?: unknown };
   try { body = await request.json() as { action?: unknown; idempotencyKey?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
@@ -166,6 +173,9 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
   const action = body.action as "feed" | "play" | "rest";
+  const activePair = await env.DB.prepare("SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'").bind(user.id).first<{ id: string }>();
+  if (!activePair) return json({ error: "An active pair is required" }, 409);
+  await applyPetNeedsDecay(env, activePair.id);
   const results = await env.DB.batch([
     env.DB.prepare(
       "INSERT OR IGNORE INTO pet_actions (idempotency_key, pair_id, actor_user_id, action) SELECT ?, p.id, ?, ? FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND NOT EXISTS (SELECT 1 FROM pet_actions recent WHERE recent.pair_id = p.id AND recent.action = ? AND recent.created_at > datetime('now', '-30 seconds')) AND (SELECT COUNT(*) FROM pet_actions daily WHERE daily.pair_id = p.id AND daily.created_at >= datetime('now', 'start of day')) < 20"
@@ -736,6 +746,13 @@ async function handleMyPair(env: Env, session: Session): Promise<Response> {
     "SELECT p.id, p.status, p.created_at, p.activated_at, pet.id AS pet_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id LEFT JOIN pets pet ON pet.pair_id = p.id LEFT JOIN wallets w ON w.pair_id = p.id WHERE u.telegram_id = ?"
   ).bind(session.telegramId).first<Record<string, unknown>>();
   if (!pair) return json({ pair: null });
+  if (pair.status === "active") {
+    await applyPetNeedsDecay(env, String(pair.id));
+    const refreshed = await env.DB.prepare(
+      "SELECT p.id, p.status, p.created_at, p.activated_at, pet.id AS pet_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id LEFT JOIN pets pet ON pet.pair_id = p.id LEFT JOIN wallets w ON w.pair_id = p.id WHERE u.telegram_id = ?"
+    ).bind(session.telegramId).first<Record<string, unknown>>();
+    if (refreshed) Object.assign(pair, refreshed);
+  }
   const members = await env.DB.prepare(
     "SELECT u.first_name, u.username, pm.role, pm.joined_at FROM pair_members pm JOIN users u ON u.id = pm.user_id WHERE pm.pair_id = ? ORDER BY CASE pm.role WHEN 'owner' THEN 0 ELSE 1 END"
   ).bind(pair.id).all();
