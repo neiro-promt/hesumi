@@ -468,6 +468,11 @@ async function handleFriendRequest(request: Request, env: Env, session: Session)
   ).bind(pair.id).first<{ count: number }>();
   if ((pendingCount?.count ?? 0) >= 20) return json({ error: "Too many pending friend requests" }, 429);
 
+  const incomingCount = await env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM pair_friendships WHERE addressee_pair_id = ? AND status = 'pending'"
+  ).bind(target.id).first<{ count: number }>();
+  if ((incomingCount?.count ?? 0) >= 20) return json({ error: "The invited pair has too many pending requests" }, 429);
+
   const low = pair.id < target.id ? pair.id : target.id;
   const high = pair.id < target.id ? target.id : pair.id;
   try {
