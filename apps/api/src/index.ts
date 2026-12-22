@@ -2,6 +2,7 @@ interface Env {
   DB: D1Database;
   BOT_TOKEN: string;
   SESSION_SECRET: string;
+  ADMIN_TELEGRAM_IDS?: string;
 }
 
 type Session = { telegramId: string; expiresAt: number };
@@ -514,6 +515,148 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
 }
 
 
+
+async function handleAdminOverview(env: Env): Promise<Response> {
+  const stats = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships"
+  ).first<Record<string, number>>();
+  return json({ stats });
+}
+
+async function handleAdminItems(env: Env): Promise<Response> {
+  const items = await env.DB.prepare(
+    "SELECT id, code, name, description, category, slot, price_coins, rarity, asset_key, metadata_json, stackable, active FROM items ORDER BY category, name"
+  ).all();
+  return json({ items: items.results });
+}
+
+async function handleAdminSaveItem(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: {
+    code?: unknown; name?: unknown; description?: unknown; category?: unknown; slot?: unknown;
+    priceCoins?: unknown; rarity?: unknown; assetKey?: unknown; metadata?: unknown;
+    stackable?: unknown; active?: unknown; reason?: unknown;
+  };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  const categories = ["clothing", "accessory", "furniture", "wallpaper", "flooring", "consumable"];
+  const slots = ["head", "body", "face", "back", "feet"];
+  const rarities = ["common", "uncommon", "rare", "epic", "legendary"];
+  if (typeof body.code !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.code)) return json({ error: "Invalid item code" }, 400);
+  if (typeof body.name !== "string" || body.name.trim().length < 2 || body.name.length > 80) return json({ error: "Invalid item name" }, 400);
+  if (typeof body.description !== "string" || body.description.length > 500) return json({ error: "Invalid item description" }, 400);
+  if (typeof body.category !== "string" || !categories.includes(body.category)) return json({ error: "Invalid item category" }, 400);
+  if (body.slot !== null && (typeof body.slot !== "string" || !slots.includes(body.slot))) return json({ error: "Invalid item slot" }, 400);
+  if (["clothing", "accessory"].includes(body.category) && !body.slot) return json({ error: "Wearable items require an equipment slot" }, 400);
+  if (!["clothing", "accessory"].includes(body.category) && body.slot !== null) return json({ error: "Only wearable items may use an equipment slot" }, 400);
+  if (!Number.isInteger(body.priceCoins) || (body.priceCoins as number) < 0 || (body.priceCoins as number) > 1000000) return json({ error: "Invalid coin price" }, 400);
+  if (typeof body.rarity !== "string" || !rarities.includes(body.rarity)) return json({ error: "Invalid rarity" }, 400);
+  if (body.assetKey !== null && (typeof body.assetKey !== "string" || body.assetKey.length > 160)) return json({ error: "Invalid asset key" }, 400);
+  if (typeof body.stackable !== "boolean" || typeof body.active !== "boolean") return json({ error: "Invalid item flags" }, 400);
+  if (body.metadata === null || typeof body.metadata !== "object" || Array.isArray(body.metadata)) return json({ error: "Metadata must be an object" }, 400);
+  const metadataJson = JSON.stringify(body.metadata);
+  if (metadataJson.length > 4096) return json({ error: "Item metadata is too large" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const itemId = await env.DB.prepare("SELECT id FROM items WHERE code = ?").bind(body.code).first<{ id: string }>();
+  const id = itemId?.id ?? crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO items (id, code, name, description, category, slot, price_coins, rarity, asset_key, metadata_json, stackable, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET name = excluded.name, description = excluded.description, category = excluded.category, slot = excluded.slot, price_coins = excluded.price_coins, rarity = excluded.rarity, asset_key = excluded.asset_key, metadata_json = excluded.metadata_json, stackable = excluded.stackable, active = excluded.active"
+    ).bind(id, body.code, body.name.trim(), body.description, body.category, body.slot, body.priceCoins, body.rarity, body.assetKey, metadataJson, body.stackable ? 1 : 0, body.active ? 1 : 0),
+    env.DB.prepare(
+      "INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) VALUES (?, ?, 'save_item', 'item', ?, ?, ?)"
+    ).bind(crypto.randomUUID(), adminTelegramId, body.code, reason, JSON.stringify({ category: body.category, priceCoins: body.priceCoins, active: body.active }))
+  ]);
+  return json({ saved: body.code });
+}
+
+async function handleAdminEvolution(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { species?: unknown; stage?: unknown; minLevel?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.species !== "string" || !/^[a-z0-9_-]{2,40}$/.test(body.species)) return json({ error: "Invalid species" }, 400);
+  if (typeof body.stage !== "string" || !["egg", "baby", "child", "teen", "adult"].includes(body.stage)) return json({ error: "Invalid evolution stage" }, 400);
+  if (!Number.isInteger(body.minLevel) || (body.minLevel as number) < 1 || (body.minLevel as number) > 1000) return json({ error: "Invalid minimum level" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const existingStages = await env.DB.prepare("SELECT stage, min_level FROM evolution_stages WHERE species = ?").bind(body.species).all<{ stage: string; min_level: number }>();
+  const order = ["egg", "baby", "child", "teen", "adult"];
+  const proposed = order.indexOf(body.stage);
+  for (const stage of existingStages.results) {
+    const index = order.indexOf(stage.stage);
+    if ((index < proposed && stage.min_level >= (body.minLevel as number)) || (index > proposed && stage.min_level <= (body.minLevel as number))) {
+      return json({ error: "Evolution thresholds must increase from egg to adult" }, 400);
+    }
+  }
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE evolution_stages SET min_level = ? WHERE species = ? AND stage = ?").bind(body.minLevel, body.species, body.stage),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_evolution_stage', 'evolution_stage', ?, ?, ? WHERE changes() = 1")
+      .bind(crypto.randomUUID(), adminTelegramId, body.species + ":" + body.stage, reason, JSON.stringify({ minLevel: body.minLevel }))
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Evolution rule not found" }, 404);
+  return json({ updated: true });
+}
+
+async function handleAdminQuest(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { code?: unknown; rewardXp?: unknown; rewardCoins?: unknown; active?: unknown; title?: unknown; description?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.code !== "string" || !/^[a-z_]{3,40}$/.test(body.code)) return json({ error: "Invalid quest code" }, 400);
+  if (!Number.isInteger(body.rewardXp) || (body.rewardXp as number) < 0 || (body.rewardXp as number) > 10000) return json({ error: "Invalid XP reward" }, 400);
+  if (!Number.isInteger(body.rewardCoins) || (body.rewardCoins as number) < 0 || (body.rewardCoins as number) > 10000) return json({ error: "Invalid coin reward" }, 400);
+  if (typeof body.active !== "boolean") return json({ error: "Invalid active flag" }, 400);
+  if (typeof body.title !== "string" || body.title.length < 2 || body.title.length > 80 || typeof body.description !== "string" || body.description.length > 500) return json({ error: "Invalid quest text" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE quests SET title = ?, description = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?")
+      .bind(body.title, body.description, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_quest', 'quest', ?, ?, ? WHERE changes() = 1")
+      .bind(crypto.randomUUID(), adminTelegramId, body.code, reason, JSON.stringify({ rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active }))
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Quest not found" }, 404);
+  return json({ updated: true });
+}
+
+async function handleAdminAchievement(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { code?: unknown; threshold?: unknown; rewardXp?: unknown; rewardCoins?: unknown; active?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.code !== "string" || !/^[a-z_]{3,40}$/.test(body.code)) return json({ error: "Invalid achievement code" }, 400);
+  if (!Number.isInteger(body.threshold) || (body.threshold as number) < 1 || (body.threshold as number) > 100000) return json({ error: "Invalid achievement threshold" }, 400);
+  if (!Number.isInteger(body.rewardXp) || (body.rewardXp as number) < 0 || (body.rewardXp as number) > 10000) return json({ error: "Invalid XP reward" }, 400);
+  if (!Number.isInteger(body.rewardCoins) || (body.rewardCoins as number) < 0 || (body.rewardCoins as number) > 10000) return json({ error: "Invalid coin reward" }, 400);
+  if (typeof body.active !== "boolean") return json({ error: "Invalid active flag" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE achievements SET threshold = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?")
+      .bind(body.threshold, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_achievement', 'achievement', ?, ?, ? WHERE changes() = 1")
+      .bind(crypto.randomUUID(), adminTelegramId, body.code, reason, JSON.stringify({ threshold: body.threshold, rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active }))
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Achievement not found" }, 404);
+  return json({ updated: true });
+}
+
+async function handleAdminBan(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { telegramId?: unknown; banned?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId) || typeof body.banned !== "boolean") return json({ error: "Invalid moderation target" }, 400);
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
+  if (body.banned && reason.length < 3) return json({ error: "A reason is required to ban an account" }, 400);
+  const adminIds = (env.ADMIN_TELEGRAM_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (adminIds.includes(body.telegramId)) return json({ error: "Admin accounts cannot be moderated through this endpoint" }, 400);
+  const target = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(body.telegramId).first<{ id: number }>();
+  if (!target) return json({ error: "User not found" }, 404);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET is_banned = ?, banned_reason = ?, banned_at = CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id = ?")
+      .bind(body.banned ? 1 : 0, body.banned ? reason : null, body.banned ? 1 : 0, target.id),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) VALUES (?, ?, ?, 'user', ?, ?, '{}')")
+      .bind(crypto.randomUUID(), adminTelegramId, body.banned ? "ban_user" : "unban_user", body.telegramId, reason || null)
+  ]);
+  return json({ updated: true, banned: body.banned });
+}
+
+async function handleAdminAudit(env: Env): Promise<Response> {
+  const rows = await env.DB.prepare(
+    "SELECT id, admin_telegram_id, action, target_type, target_id, reason, metadata_json, created_at FROM admin_audit_log ORDER BY created_at DESC LIMIT 100"
+  ).all();
+  return json({ entries: rows.results });
+}
+
 async function evaluateAchievements(env: Env, pairId: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const stats = await env.DB.prepare(
@@ -607,10 +750,34 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard") {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
+      const account = await env.DB.prepare("SELECT is_banned FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ is_banned: number }>();
+      if (!account || account.is_banned === 1) return json({ error: "Account is unavailable" }, 403);
+      if (url.pathname.startsWith("/api/admin/")) {
+        if (!env.ADMIN_TELEGRAM_IDS) return json({ error: "Admin access is not configured" }, 503);
+        const adminIds = env.ADMIN_TELEGRAM_IDS.split(",").map((id) => id.trim()).filter(Boolean);
+        if (!adminIds.includes(session.telegramId)) return json({ error: "Admin access required" }, 403);
+        if (request.method === "GET" && url.pathname === "/api/admin/overview") return handleAdminOverview(env);
+        if (request.method === "GET" && url.pathname === "/api/admin/items") return handleAdminItems(env);
+        if (request.method === "POST" && url.pathname === "/api/admin/items") return handleAdminSaveItem(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/evolution-stage") return handleAdminEvolution(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/quest") return handleAdminQuest(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/achievement") return handleAdminAchievement(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/users/ban") return handleAdminBan(request, env, session.telegramId);
+        if (request.method === "GET" && url.pathname === "/api/admin/audit") return handleAdminAudit(env);
+        if (request.method === "GET" && url.pathname === "/api/admin/config") {
+          const [evolution, quests, achievements] = await Promise.all([
+            env.DB.prepare("SELECT species, stage, min_level FROM evolution_stages ORDER BY species, min_level").all(),
+            env.DB.prepare("SELECT code, title, reward_xp, reward_coins, active FROM quests ORDER BY code").all(),
+            env.DB.prepare("SELECT code, title, metric, threshold, reward_xp, reward_coins, active FROM achievements ORDER BY code").all()
+          ]);
+          return json({ evolution: evolution.results, quests: quests.results, achievements: achievements.results });
+        }
+        return json({ error: "Not found" }, 404);
+      }
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);

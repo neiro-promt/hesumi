@@ -16,7 +16,7 @@ def check(condition: bool, message: str) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 8, f"Expected 8 migrations, found {len(migrations)}")
+    check(len(migrations) == 9, f"Expected 9 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -375,7 +375,19 @@ def main() -> None:
     check(len(leaderboard) == 2 and leaderboard[0][0] == pair_id, "Friends leaderboard should include the pair and its accepted friend")
 
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after achievement operations")
-    print("D1 SQL integration checks passed: migrations, pair invite, care, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard scope and idempotent rewards.")
+
+    db.execute(
+        "UPDATE users SET is_banned = 1, banned_reason = 'integration test', banned_at = CURRENT_TIMESTAMP WHERE id = 2"
+    )
+    check(db.execute("SELECT is_banned, banned_reason FROM users WHERE id = 2").fetchone() == (1, "integration test"), "Suspension state should persist")
+    db.execute("UPDATE users SET is_banned = 0, banned_reason = NULL, banned_at = NULL WHERE id = 2")
+    db.execute(
+        "INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason) VALUES (?, '1001', 'unban_user', 'user', '1002', 'integration test')",
+        (str(uuid.uuid4()),),
+    )
+    check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
+    print("D1 SQL integration checks passed: migrations, pairs, care, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard, moderation and audit.")
 
 
 if __name__ == "__main__":
