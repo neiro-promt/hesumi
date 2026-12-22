@@ -318,7 +318,7 @@ async function handleEquip(request: Request, env: Env, session: Session): Promis
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
   const result = await env.DB.prepare(
-    "INSERT INTO pet_equipment (pair_id, slot, item_id) SELECT pi.pair_id, i.slot, i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id JOIN pairs p ON p.id = pi.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND i.code = ? AND i.active = 1 AND i.category IN ('clothing', 'accessory') AND i.slot IS NOT NULL AND pi.quantity > 0 ON CONFLICT(pair_id, slot) DO UPDATE SET item_id = excluded.item_id, equipped_at = CURRENT_TIMESTAMP"
+    "INSERT INTO pet_equipment (pair_id, slot, item_id) SELECT pi.pair_id, i.slot, i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id JOIN pairs p ON p.id = pi.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND i.code = ? AND i.category IN ('clothing', 'accessory') AND i.slot IS NOT NULL AND pi.quantity > 0 ON CONFLICT(pair_id, slot) DO UPDATE SET item_id = excluded.item_id, equipped_at = CURRENT_TIMESTAMP"
   ).bind(user.id, body.itemCode).run();
   if (result.meta.changes !== 1) return json({ error: "Item is not owned or cannot be equipped" }, 409);
   return handleWardrobe(env, session);
