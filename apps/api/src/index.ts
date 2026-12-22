@@ -183,6 +183,8 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
     return json({ error: "Care action is on cooldown, daily limit reached, or the pair is not active" }, 429);
   }
 
+  const actionPair = await env.DB.prepare("SELECT pair_id FROM pet_actions WHERE idempotency_key = ?").bind(body.idempotencyKey).first<{ pair_id: string }>();
+  if (actionPair) await evaluateAchievements(env, actionPair.pair_id);
   const state = await env.DB.prepare(
     "SELECT pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
   ).bind(body.idempotencyKey).first<Record<string, unknown>>();
@@ -500,6 +502,13 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
     "UPDATE pair_friendships SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND addressee_pair_id = ? AND status = 'pending'"
   ).bind(status, body.friendshipId, pair.id).run();
   if (result.meta.changes !== 1) return json({ error: "Friend request not found or already handled" }, 409);
+  if (status === "accepted") {
+    const relation = await env.DB.prepare("SELECT requester_pair_id, addressee_pair_id FROM pair_friendships WHERE id = ?").bind(body.friendshipId).first<{ requester_pair_id: string; addressee_pair_id: string }>();
+    if (relation) {
+      await evaluateAchievements(env, relation.requester_pair_id);
+      await evaluateAchievements(env, relation.addressee_pair_id);
+    }
+  }
   return handleSocialOverview(env, session);
 }
 
