@@ -12,6 +12,7 @@ Hesumi is a Telegram Mini App social RPG about two people raising one shared com
 - Shared pet care actions (feed, play, rest), XP, coins and server-side cooldown/daily limits.
 - Daily pair quests with action prerequisites and idempotent shared rewards.
 - Server-side level progression and configurable egg → baby → child → teen → adult stage thresholds.
+- Shared item catalog, coin purchases, inventory, pet equipment and room placement/theme storage.
 - GitHub Actions typecheck, unit tests and production build.
 
 This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
@@ -85,6 +86,7 @@ Current migrations:
 - `0003_pet_actions.sql`: idempotent pet-care activity log.
 - `0004_daily_quests.sql`: daily care quests and reward prerequisites.
 - `0005_evolution_stages.sql`: configurable evolution-stage thresholds.
+- `0006_inventory_shop.sql`: item catalog, shared inventory, purchases, equipment and room layout/theme.
 
 ## API overview
 
@@ -101,10 +103,19 @@ All pair and pet routes require `Authorization: Bearer <session>`.
 | POST | `/api/pet/care` | Feed, play with or rest the shared pet |
 | GET | `/api/quests` | List daily pair quests and readiness |
 | POST | `/api/quests/complete` | Claim a daily quest reward once per pair and UTC day |
+| GET | `/api/shop` | Read the active catalog and pair ownership |
+| POST | `/api/shop/purchase` | Buy an item with shared coins using an idempotency key |
+| GET | `/api/wardrobe` | Read owned wearable items and equipment |
+| POST | `/api/wardrobe/equip` | Equip an owned clothing/accessory item |
+| POST | `/api/wardrobe/unequip` | Remove an equipped slot item |
+| GET | `/api/room` | Read shared room furniture and theme |
+| POST | `/api/room/place` | Place or reposition owned furniture on the room grid |
+| POST | `/api/room/remove` | Remove a furniture placement |
+| POST | `/api/room/theme` | Set or clear an owned wallpaper/flooring item |
 
 Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
 
-Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day.
+Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation.
 
 ## Security notes
 
@@ -125,6 +136,7 @@ npm run test
 npm run build
 # or all three:
 npm run check
+python3 scripts/validate_d1.py
 ```
 
 GitHub Actions runs the same check suite on pushes and pull requests.
@@ -139,4 +151,4 @@ GitHub Actions runs the same check suite on pushes and pull requests.
 6. Add moderation/admin tooling, analytics and abuse prevention.
 7. Polish mobile UX, accessibility and performance.
 
-Visual decisions that materially change character species, evolution silhouettes, clothing collections, interiors or overall art direction remain subject to the project owner's approval.
+Visual decisions that materially change character species, evolution silhouettes, clothing collections, interiors or overall art direction remain subject to the project owner's approval. The item catalog is intentionally unseeded until wearable and furniture artwork is approved.
