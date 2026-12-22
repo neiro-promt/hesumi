@@ -738,10 +738,34 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard") {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
+      const account = await env.DB.prepare("SELECT is_banned FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ is_banned: number }>();
+      if (!account || account.is_banned === 1) return json({ error: "Account is unavailable" }, 403);
+      if (url.pathname.startsWith("/api/admin/")) {
+        if (!env.ADMIN_TELEGRAM_IDS) return json({ error: "Admin access is not configured" }, 503);
+        const adminIds = env.ADMIN_TELEGRAM_IDS.split(",").map((id) => id.trim()).filter(Boolean);
+        if (!adminIds.includes(session.telegramId)) return json({ error: "Admin access required" }, 403);
+        if (request.method === "GET" && url.pathname === "/api/admin/overview") return handleAdminOverview(env);
+        if (request.method === "GET" && url.pathname === "/api/admin/items") return handleAdminItems(env);
+        if (request.method === "POST" && url.pathname === "/api/admin/items") return handleAdminSaveItem(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/evolution-stage") return handleAdminEvolution(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/quest") return handleAdminQuest(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/achievement") return handleAdminAchievement(request, env, session.telegramId);
+        if (request.method === "POST" && url.pathname === "/api/admin/users/ban") return handleAdminBan(request, env, session.telegramId);
+        if (request.method === "GET" && url.pathname === "/api/admin/audit") return handleAdminAudit(env);
+        if (request.method === "GET" && url.pathname === "/api/admin/config") {
+          const [evolution, quests, achievements] = await Promise.all([
+            env.DB.prepare("SELECT species, stage, min_level FROM evolution_stages ORDER BY species, min_level").all(),
+            env.DB.prepare("SELECT code, title, reward_xp, reward_coins, active FROM quests ORDER BY code").all(),
+            env.DB.prepare("SELECT code, title, metric, threshold, reward_xp, reward_coins, active FROM achievements ORDER BY code").all()
+          ]);
+          return json({ evolution: evolution.results, quests: quests.results, achievements: achievements.results });
+        }
+        return json({ error: "Not found" }, 404);
+      }
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
