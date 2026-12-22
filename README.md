@@ -1,0 +1,136 @@
+# Hesumi
+
+Hesumi is a Telegram Mini App social RPG about two people raising one shared companion. The repository is an independent project; it is not a fork of Pet Together.
+
+## Current implementation
+
+- React, TypeScript and Vite client with a Phaser companion scene.
+- Telegram Mini Apps authentication using server-side validation of raw `initData`.
+- HMAC-signed 24-hour API sessions.
+- Cloudflare Worker API and D1 schema.
+- Pair creation, one-time invitation codes, invitation renewal and acceptance.
+- Shared pet care actions (feed, play, rest), XP, coins and server-side cooldown/daily limits.
+- GitHub Actions typecheck, unit tests and production build.
+
+This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
+
+## Stack
+
+- Frontend: React + TypeScript + Vite + Phaser 3
+- Telegram: `@twa-dev/sdk`
+- API: Cloudflare Workers
+- Database: Cloudflare D1 / SQLite
+- Tests: Vitest
+- CI: GitHub Actions
+
+All dependencies are open-source. The project is developed under a strict $0 budget. Do not enable paid services or automatic paid upgrades.
+
+## Requirements
+
+- Node.js 20+
+- npm
+- A Telegram bot token for real Telegram authentication
+- A Cloudflare account with Workers and D1 free-tier access for a deployed environment
+
+Local UI and API development can be run without deploying anything. The real Telegram auth endpoint requires secrets and a D1 database.
+
+## Local development
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Run the web client:
+
+```bash
+npm run dev
+```
+
+Run the Worker locally in a second terminal:
+
+```bash
+cp .dev.vars.example apps/api/.dev.vars
+# Fill BOT_TOKEN and SESSION_SECRET only in this ignored local file.
+npm run dev:api
+```
+
+The Vite dev server proxies `/api` to the local Worker. The API uses the D1 binding configured in `apps/api/wrangler.toml`; create a local D1 database and apply migrations before testing database-backed routes.
+
+## Environment variables
+
+Worker secrets (never expose them to the browser):
+
+- `BOT_TOKEN`: Telegram bot token from BotFather.
+- `SESSION_SECRET`: long random secret used to sign API sessions.
+
+The browser receives only the short-lived signed session token after Telegram initData is verified. Do not put bot tokens or session secrets in `VITE_*` variables.
+
+## Database migrations
+
+Migrations live in `database/migrations` and are configured in `apps/api/wrangler.toml`.
+
+1. Create a D1 database using the Cloudflare dashboard or Wrangler.
+2. Replace the placeholder `database_id` in the Worker config with the actual database ID.
+3. Apply migrations locally with Wrangler's local D1 mode.
+4. Apply remote migrations only after reviewing free-tier limits and confirming the account will not incur charges.
+
+Current migrations:
+
+- `0001_initial.sql`: users, pairs, pair members, pets, wallets, ledger and quests.
+- `0002_pair_invite_expiry.sql`: seven-day invitation expiry.
+- `0003_pet_actions.sql`: idempotent pet-care activity log.
+
+## API overview
+
+All pair and pet routes require `Authorization: Bearer <session>`.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | Health check |
+| POST | `/api/auth/telegram` | Verify Telegram initData and issue a session |
+| POST | `/api/pairs` | Create a pending pair and invitation code |
+| POST | `/api/pairs/invite` | Renew a pending pair invitation |
+| POST | `/api/pairs/accept` | Accept an invitation |
+| GET | `/api/pairs/me` | Read the current pair, members, pet and wallet |
+| POST | `/api/pet/care` | Feed, play with or rest the shared pet |
+
+Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
+
+Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server.
+
+## Security notes
+
+- The server validates Telegram's HMAC signature and `auth_date`; client-provided Telegram IDs are never trusted.
+- Sessions are HMAC-signed, expire after 24 hours and are validated on every protected API request.
+- Pair membership is unique per user. Pair-scoped data is loaded through the authenticated user's membership.
+- Pair creation and invite acceptance use D1 batches to keep related writes atomic.
+- Pet rewards are server-authoritative and idempotent; client UI cannot choose reward amounts.
+- Secrets belong in Worker secret bindings or ignored local `.dev.vars`, never in source control.
+
+Telegram bots do not have unrestricted access to arbitrary group chat history. Any future group-activity features must use only updates legitimately delivered to the bot and respect Telegram privacy settings.
+
+## Quality checks
+
+```bash
+npm run typecheck
+npm run test
+npm run build
+# or all three:
+npm run check
+```
+
+GitHub Actions runs the same check suite on pushes and pull requests.
+
+## Roadmap
+
+1. Complete pair onboarding and pet-care flow.
+2. Add evolution and progression rules.
+3. Add wardrobe, equipment and room customization.
+4. Add quests, achievements and a balanced economy.
+5. Add social discovery and friendship between pairs.
+6. Add moderation/admin tooling, analytics and abuse prevention.
+7. Polish mobile UX, accessibility and performance.
+
+Visual decisions that materially change character species, evolution silhouettes, clothing collections, interiors or overall art direction remain subject to the project owner's approval.
