@@ -16,7 +16,7 @@ def check(condition: bool, message: str) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 6, f"Expected 6 migrations, found {len(migrations)}")
+    check(len(migrations) == 7, f"Expected 7 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -278,7 +278,31 @@ def main() -> None:
     check(db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 0, "Wallet must never become negative")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after inventory and room operations")
 
-    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, shop, wardrobe, room placement, themes, and membership isolation.")
+    db.execute("UPDATE pairs SET status = 'active' WHERE id = ?", (other_pair,))
+    db.execute("INSERT INTO pair_friend_codes (pair_id, code_hash) VALUES (?, ?), (?, ?)", (pair_id, "friend-hash-a", other_pair, "friend-hash-b"))
+    low, high = sorted((pair_id, other_pair))
+    db.execute(
+        """INSERT INTO pair_friendships (id, pair_low_id, pair_high_id, requester_pair_id, addressee_pair_id, requested_by_user_id)
+        VALUES (?, ?, ?, ?, ?, ?)""",
+        (str(uuid.uuid4()), low, high, pair_id, other_pair, 1),
+    )
+    friendship_id = db.execute("SELECT id FROM pair_friendships WHERE pair_low_id = ? AND pair_high_id = ?", (low, high)).fetchone()[0]
+    db.execute(
+        "UPDATE pair_friendships SET status = 'accepted', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND addressee_pair_id = ? AND status = 'pending'",
+        (friendship_id, other_pair),
+    )
+    check(db.execute("SELECT status FROM pair_friendships WHERE id = ?", (friendship_id,)).fetchone()[0] == "accepted", "The invited pair should be able to accept")
+    db.execute(
+        """INSERT OR IGNORE INTO pair_friendships (id, pair_low_id, pair_high_id, requester_pair_id, addressee_pair_id, requested_by_user_id)
+        VALUES (?, ?, ?, ?, ?, ?)""",
+        (str(uuid.uuid4()), low, high, other_pair, pair_id, 3),
+    )
+    check(db.execute("SELECT changes()").fetchone()[0] == 0, "Reverse duplicate friendship must be blocked")
+    db.execute("UPDATE pair_friend_codes SET code_hash = 'friend-hash-a-rotated' WHERE pair_id = ?", (pair_id,))
+    check(db.execute("SELECT COUNT(*) FROM pair_friend_codes WHERE code_hash = 'friend-hash-a'").fetchone()[0] == 0, "Rotating a friend code must invalidate the previous hash")
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after social operations")
+
+    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, shop, wardrobe, room placement, themes, social requests, and membership isolation.")
 
 
 if __name__ == "__main__":

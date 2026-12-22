@@ -13,6 +13,7 @@ Hesumi is a Telegram Mini App social RPG about two people raising one shared com
 - Daily pair quests with action prerequisites and idempotent shared rewards.
 - Server-side level progression and configurable egg → baby → child → teen → adult stage thresholds.
 - Shared item catalog, coin purchases, inventory, pet equipment and room placement/theme storage.
+- Pair-to-pair friend codes, incoming/outgoing requests and accepted friendships.
 - GitHub Actions typecheck, unit tests and production build.
 
 This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
@@ -87,6 +88,7 @@ Current migrations:
 - `0004_daily_quests.sql`: daily care quests and reward prerequisites.
 - `0005_evolution_stages.sql`: configurable evolution-stage thresholds.
 - `0006_inventory_shop.sql`: item catalog, shared inventory, purchases, equipment and room layout/theme.
+- `0007_pair_social.sql`: hashed friend codes and pair-to-pair friendship requests.
 
 ## API overview
 
@@ -112,10 +114,14 @@ All pair and pet routes require `Authorization: Bearer <session>`.
 | POST | `/api/room/place` | Place or reposition owned furniture on the room grid |
 | POST | `/api/room/remove` | Remove a furniture placement |
 | POST | `/api/room/theme` | Set or clear an owned wallpaper/flooring item |
+| GET | `/api/social` | Read friends and pending requests |
+| POST | `/api/social/code` | Generate or rotate a pair friend code |
+| POST | `/api/social/request` | Send a pair-to-pair friend request |
+| POST | `/api/social/respond` | Accept or reject an incoming request |
 
 Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
 
-Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation.
+Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation. Pair friend codes are random, stored as hashes, and invalidated when rotated; friendship requests are unique per unordered pair.
 
 ## Security notes
 
