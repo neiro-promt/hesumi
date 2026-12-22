@@ -189,6 +189,65 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
   return json({ pet: state, action });
 }
 
+
+async function handleListQuests(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+
+  const quests = await env.DB.prepare(
+    "SELECT q.id, q.code, q.title, q.description, q.reward_xp, q.reward_coins, CASE WHEN qc.id IS NULL THEN 0 ELSE 1 END AS completed FROM quests q LEFT JOIN quest_completions qc ON qc.quest_id = q.id AND qc.pair_id = ? AND qc.idempotency_key = ('quest:' || ? || ':' || q.code || ':' || date('now')) WHERE q.active = 1 ORDER BY q.code"
+  ).bind(pair.id, pair.id).all();
+  return json({ quests: quests.results });
+}
+
+async function handleCompleteQuest(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { code?: unknown };
+  try { body = await request.json() as { code?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.code !== "string" || !/^[a-z_]{3,40}$/.test(body.code)) return json({ error: "Invalid quest code" }, 400);
+
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const quest = await env.DB.prepare(
+    "SELECT q.id, q.required_action FROM quests q WHERE q.code = ? AND q.active = 1"
+  ).bind(body.code).first<{ id: string; required_action: string | null }>();
+  if (!quest) return json({ error: "Quest not found" }, 404);
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'"
+  ).bind(user.id).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+
+  if (quest.required_action) {
+    const performed = await env.DB.prepare(
+      "SELECT 1 AS ok FROM pet_actions WHERE pair_id = ? AND action = ? AND created_at >= datetime('now', 'start of day') LIMIT 1"
+    ).bind(pair.id, quest.required_action).first<{ ok: number }>();
+    if (!performed) return json({ error: "Complete the required care action first" }, 409);
+  }
+
+  const completionKey = "quest:" + pair.id + ":" + body.code + ":" + new Date().toISOString().slice(0, 10);
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO quest_completions (id, quest_id, pair_id, completed_by, idempotency_key) SELECT ?, q.id, pm.pair_id, ?, ? FROM quests q JOIN pair_members pm ON pm.user_id = ? JOIN pairs p ON p.id = pm.pair_id WHERE q.code = ? AND q.active = 1 AND p.status = 'active' AND (? IS NULL OR EXISTS (SELECT 1 FROM pet_actions pa WHERE pa.pair_id = pm.pair_id AND pa.action = q.required_action AND pa.created_at >= datetime('now', 'start of day')))"
+    ).bind(crypto.randomUUID(), user.id, completionKey, user.id, body.code, quest.required_action),
+    env.DB.prepare(
+      "UPDATE pets SET xp = xp + (SELECT q.reward_xp FROM quests q JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?), level = MAX(level, CAST((xp + (SELECT q.reward_xp FROM quests q JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?)) / 100 AS INTEGER) + 1), updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM quest_completions WHERE idempotency_key = ?) AND changes() = 1"
+    ).bind(completionKey, completionKey, completionKey),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, qc.pair_id, qc.completed_by, q.reward_coins, 'quest:' || q.code, 'quest-reward:' || qc.idempotency_key FROM quest_completions qc JOIN quests q ON q.id = qc.quest_id WHERE qc.idempotency_key = ? AND changes() = 1"
+    ).bind(crypto.randomUUID(), completionKey),
+    env.DB.prepare(
+      "UPDATE wallets SET balance = balance + (SELECT q.reward_coins FROM quests q JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?), updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM quest_completions WHERE idempotency_key = ?) AND changes() = 1"
+    ).bind(completionKey, completionKey)
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Quest already completed today" }, 409);
+
+  const state = await env.DB.prepare(
+    "SELECT pet.level AS pet_level, pet.xp AS pet_xp, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = ?"
+  ).bind(pair.id).first<Record<string, unknown>>();
+  return json({ completed: body.code, rewards: { xp: 5, coins: 3 }, state });
+}
+
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
@@ -234,6 +293,8 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
       if (request.method === "GET" && url.pathname === "/api/pairs/me") return handleMyPair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pet/care") return handlePetCare(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/quests") return handleListQuests(env, session);
+      if (request.method === "POST" && url.pathname === "/api/quests/complete") return handleCompleteQuest(request, env, session);
     }
     return json({ error: "Not found" }, 404);
   }
