@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import WebApp from "@twa-dev/sdk";
-import PetScene from "./PetScene";
+const PetScene = lazy(() => import("./PetScene"));
 
 type ApiStatus = "checking" | "ready" | "unavailable";
 type Pair = {
@@ -180,7 +180,7 @@ export default function App() {
       </section>
       <section className="pet-card" aria-label="Your companion">
         <div className="scene-label"><span>YOUR LITTLE FRIEND</span><span>LV. {pair?.pet_level ?? "01"}</span></div>
-        <PetScene />
+        <Suspense fallback={<div className="pet-scene-loading">WAKING UP YOUR COMPANION…</div>}><PetScene /></Suspense>
         <div className="pet-name">{pair?.pet_name ?? "Mochi"} <span>♡</span></div>
         <p className="pet-caption">{pair?.status === "active" ? "Growing together, one little moment at a time." : "A new story is waiting to hatch."}</p>
       </section>
