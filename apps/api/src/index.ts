@@ -2,6 +2,7 @@ interface Env {
   DB: D1Database;
   BOT_TOKEN: string;
   SESSION_SECRET: string;
+  ADMIN_TELEGRAM_IDS?: string;
 }
 
 type Session = { telegramId: string; expiresAt: number };
@@ -513,6 +514,136 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
   return handleSocialOverview(env, session);
 }
 
+
+
+async function writeAdminAudit(env: Env, adminTelegramId: string, action: string, targetType: string, targetId: string, reason: string | null, metadata: Record<string, unknown> = {}): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).bind(crypto.randomUUID(), adminTelegramId, action, targetType, targetId, reason, JSON.stringify(metadata)).run();
+}
+
+async function handleAdminOverview(env: Env): Promise<Response> {
+  const stats = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships"
+  ).first<Record<string, number>>();
+  return json({ stats });
+}
+
+async function handleAdminItems(env: Env): Promise<Response> {
+  const items = await env.DB.prepare(
+    "SELECT id, code, name, description, category, slot, price_coins, rarity, asset_key, metadata_json, stackable, active FROM items ORDER BY category, name"
+  ).all();
+  return json({ items: items.results });
+}
+
+async function handleAdminSaveItem(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: {
+    code?: unknown; name?: unknown; description?: unknown; category?: unknown; slot?: unknown;
+    priceCoins?: unknown; rarity?: unknown; assetKey?: unknown; metadata?: unknown;
+    stackable?: unknown; active?: unknown; reason?: unknown;
+  };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  const categories = ["clothing", "accessory", "furniture", "wallpaper", "flooring", "consumable"];
+  const slots = ["head", "body", "face", "back", "feet"];
+  const rarities = ["common", "uncommon", "rare", "epic", "legendary"];
+  if (typeof body.code !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.code)) return json({ error: "Invalid item code" }, 400);
+  if (typeof body.name !== "string" || body.name.trim().length < 2 || body.name.length > 80) return json({ error: "Invalid item name" }, 400);
+  if (typeof body.description !== "string" || body.description.length > 500) return json({ error: "Invalid item description" }, 400);
+  if (typeof body.category !== "string" || !categories.includes(body.category)) return json({ error: "Invalid item category" }, 400);
+  if (body.slot !== null && (typeof body.slot !== "string" || !slots.includes(body.slot))) return json({ error: "Invalid item slot" }, 400);
+  if (["clothing", "accessory"].includes(body.category) && !body.slot) return json({ error: "Wearable items require an equipment slot" }, 400);
+  if (!["clothing", "accessory"].includes(body.category) && body.slot !== null) return json({ error: "Only wearable items may use an equipment slot" }, 400);
+  if (!Number.isInteger(body.priceCoins) || (body.priceCoins as number) < 0 || (body.priceCoins as number) > 1000000) return json({ error: "Invalid coin price" }, 400);
+  if (typeof body.rarity !== "string" || !rarities.includes(body.rarity)) return json({ error: "Invalid rarity" }, 400);
+  if (body.assetKey !== null && (typeof body.assetKey !== "string" || body.assetKey.length > 160)) return json({ error: "Invalid asset key" }, 400);
+  if (typeof body.stackable !== "boolean" || typeof body.active !== "boolean") return json({ error: "Invalid item flags" }, 400);
+  if (body.metadata === null || typeof body.metadata !== "object" || Array.isArray(body.metadata)) return json({ error: "Metadata must be an object" }, 400);
+  const metadataJson = JSON.stringify(body.metadata);
+  if (metadataJson.length > 4096) return json({ error: "Item metadata is too large" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const itemId = await env.DB.prepare("SELECT id FROM items WHERE code = ?").bind(body.code).first<{ id: string }>();
+  const id = itemId?.id ?? crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO items (id, code, name, description, category, slot, price_coins, rarity, asset_key, metadata_json, stackable, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET name = excluded.name, description = excluded.description, category = excluded.category, slot = excluded.slot, price_coins = excluded.price_coins, rarity = excluded.rarity, asset_key = excluded.asset_key, metadata_json = excluded.metadata_json, stackable = excluded.stackable, active = excluded.active"
+    ).bind(id, body.code, body.name.trim(), body.description, body.category, body.slot, body.priceCoins, body.rarity, body.assetKey, metadataJson, body.stackable ? 1 : 0, body.active ? 1 : 0),
+    env.DB.prepare(
+      "INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) VALUES (?, ?, 'save_item', 'item', ?, ?, ?)"
+    ).bind(crypto.randomUUID(), adminTelegramId, body.code, reason, JSON.stringify({ category: body.category, priceCoins: body.priceCoins, active: body.active }))
+  ]);
+  return json({ saved: body.code });
+}
+
+async function handleAdminEvolution(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { species?: unknown; stage?: unknown; minLevel?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.species !== "string" || !/^[a-z0-9_-]{2,40}$/.test(body.species)) return json({ error: "Invalid species" }, 400);
+  if (typeof body.stage !== "string" || !["egg", "baby", "child", "teen", "adult"].includes(body.stage)) return json({ error: "Invalid evolution stage" }, 400);
+  if (!Number.isInteger(body.minLevel) || (body.minLevel as number) < 1 || (body.minLevel as number) > 1000) return json({ error: "Invalid minimum level" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const result = await env.DB.prepare("UPDATE evolution_stages SET min_level = ? WHERE species = ? AND stage = ?").bind(body.minLevel, body.species, body.stage).run();
+  if (result.meta.changes !== 1) return json({ error: "Evolution rule not found" }, 404);
+  await writeAdminAudit(env, adminTelegramId, "update_evolution_stage", "evolution_stage", body.species + ":" + body.stage, reason, { minLevel: body.minLevel });
+  return json({ updated: true });
+}
+
+async function handleAdminQuest(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { code?: unknown; rewardXp?: unknown; rewardCoins?: unknown; active?: unknown; title?: unknown; description?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.code !== "string" || !/^[a-z_]{3,40}$/.test(body.code)) return json({ error: "Invalid quest code" }, 400);
+  if (!Number.isInteger(body.rewardXp) || (body.rewardXp as number) < 0 || (body.rewardXp as number) > 10000) return json({ error: "Invalid XP reward" }, 400);
+  if (!Number.isInteger(body.rewardCoins) || (body.rewardCoins as number) < 0 || (body.rewardCoins as number) > 10000) return json({ error: "Invalid coin reward" }, 400);
+  if (typeof body.active !== "boolean") return json({ error: "Invalid active flag" }, 400);
+  if (typeof body.title !== "string" || body.title.length < 2 || body.title.length > 80 || typeof body.description !== "string" || body.description.length > 500) return json({ error: "Invalid quest text" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const result = await env.DB.prepare(
+    "UPDATE quests SET title = ?, description = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?"
+  ).bind(body.title, body.description, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code).run();
+  if (result.meta.changes !== 1) return json({ error: "Quest not found" }, 404);
+  await writeAdminAudit(env, adminTelegramId, "update_quest", "quest", body.code, reason, { rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active });
+  return json({ updated: true });
+}
+
+async function handleAdminAchievement(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { code?: unknown; threshold?: unknown; rewardXp?: unknown; rewardCoins?: unknown; active?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.code !== "string" || !/^[a-z_]{3,40}$/.test(body.code)) return json({ error: "Invalid achievement code" }, 400);
+  if (!Number.isInteger(body.threshold) || (body.threshold as number) < 1 || (body.threshold as number) > 100000) return json({ error: "Invalid achievement threshold" }, 400);
+  if (!Number.isInteger(body.rewardXp) || (body.rewardXp as number) < 0 || (body.rewardXp as number) > 10000) return json({ error: "Invalid XP reward" }, 400);
+  if (!Number.isInteger(body.rewardCoins) || (body.rewardCoins as number) < 0 || (body.rewardCoins as number) > 10000) return json({ error: "Invalid coin reward" }, 400);
+  if (typeof body.active !== "boolean") return json({ error: "Invalid active flag" }, 400);
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
+  const result = await env.DB.prepare(
+    "UPDATE achievements SET threshold = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?"
+  ).bind(body.threshold, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code).run();
+  if (result.meta.changes !== 1) return json({ error: "Achievement not found" }, 404);
+  await writeAdminAudit(env, adminTelegramId, "update_achievement", "achievement", body.code, reason, { threshold: body.threshold, rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active });
+  return json({ updated: true });
+}
+
+async function handleAdminBan(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
+  let body: { telegramId?: unknown; banned?: unknown; reason?: unknown };
+  try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId) || typeof body.banned !== "boolean") return json({ error: "Invalid moderation target" }, 400);
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
+  if (body.banned && reason.length < 3) return json({ error: "A reason is required to ban an account" }, 400);
+  const target = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(body.telegramId).first<{ id: number }>();
+  if (!target) return json({ error: "User not found" }, 404);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET is_banned = ?, banned_reason = ?, banned_at = CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id = ?")
+      .bind(body.banned ? 1 : 0, body.banned ? reason : null, body.banned ? 1 : 0, target.id),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) VALUES (?, ?, ?, 'user', ?, ?, '{}')")
+      .bind(crypto.randomUUID(), adminTelegramId, body.banned ? "ban_user" : "unban_user", body.telegramId, reason || null)
+  ]);
+  return json({ updated: true, banned: body.banned });
+}
+
+async function handleAdminAudit(env: Env): Promise<Response> {
+  const rows = await env.DB.prepare(
+    "SELECT id, admin_telegram_id, action, target_type, target_id, reason, metadata_json, created_at FROM admin_audit_log ORDER BY created_at DESC LIMIT 100"
+  ).all();
+  return json({ entries: rows.results });
+}
 
 async function evaluateAchievements(env: Env, pairId: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
