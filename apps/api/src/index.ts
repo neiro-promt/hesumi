@@ -336,6 +336,84 @@ async function handleUnequip(request: Request, env: Env, session: Session): Prom
   return json({ removed: result.meta.changes === 1 });
 }
 
+
+async function handleRoom(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const settings = await env.DB.prepare(
+    "SELECT rs.wallpaper_item_id, wallpaper.code AS wallpaper_code, rs.flooring_item_id, flooring.code AS flooring_code FROM room_settings rs LEFT JOIN items wallpaper ON wallpaper.id = rs.wallpaper_item_id LEFT JOIN items flooring ON flooring.id = rs.flooring_item_id WHERE rs.pair_id = ?"
+  ).bind(pair.id).first<Record<string, unknown>>();
+  const placements = await env.DB.prepare(
+    "SELECT rp.id, i.code, i.name, i.asset_key, rp.x, rp.y, rp.layer, rp.rotation FROM room_placements rp JOIN items i ON i.id = rp.item_id WHERE rp.pair_id = ? ORDER BY rp.layer, rp.y, rp.x"
+  ).bind(pair.id).all();
+  return json({ settings: settings ?? { wallpaper_code: null, flooring_code: null }, placements: placements.results });
+}
+
+async function handlePlaceFurniture(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { itemCode?: unknown; x?: unknown; y?: unknown; layer?: unknown; rotation?: unknown };
+  try { body = await request.json() as { itemCode?: unknown; x?: unknown; y?: unknown; layer?: unknown; rotation?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.itemCode !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.itemCode)) return json({ error: "Invalid furniture code" }, 400);
+  if (!Number.isInteger(body.x) || (body.x as number) < 0 || (body.x as number) > 9 || !Number.isInteger(body.y) || (body.y as number) < 0 || (body.y as number) > 9) return json({ error: "Room coordinates must be between 0 and 9" }, 400);
+  const layer = body.layer === undefined ? 0 : body.layer;
+  const rotation = body.rotation === undefined ? 0 : body.rotation;
+  if (!Number.isInteger(layer) || (layer as number) < 0 || (layer as number) > 3 || ![0, 90, 180, 270].includes(rotation as number)) return json({ error: "Invalid furniture layer or rotation" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const result = await env.DB.prepare(
+    "INSERT INTO room_placements (id, pair_id, item_id, x, y, layer, rotation) SELECT ?, pi.pair_id, i.id, ?, ?, ?, ? FROM items i JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id JOIN pairs p ON p.id = pi.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND i.code = ? AND i.category = 'furniture' AND pi.quantity > 0 ON CONFLICT(pair_id, item_id) DO UPDATE SET x = excluded.x, y = excluded.y, layer = excluded.layer, rotation = excluded.rotation, updated_at = CURRENT_TIMESTAMP"
+  ).bind(crypto.randomUUID(), body.x, body.y, layer, rotation, user.id, body.itemCode).run();
+  if (result.meta.changes !== 1) return json({ error: "Furniture is not owned or unavailable" }, 409);
+  return handleRoom(env, session);
+}
+
+async function handleRemoveFurniture(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { itemCode?: unknown };
+  try { body = await request.json() as { itemCode?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.itemCode !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.itemCode)) return json({ error: "Invalid furniture code" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const result = await env.DB.prepare(
+    "DELETE FROM room_placements WHERE pair_id = (SELECT pm.pair_id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active') AND item_id = (SELECT id FROM items WHERE code = ? AND category = 'furniture')"
+  ).bind(user.id, body.itemCode).run();
+  return json({ removed: result.meta.changes === 1 });
+}
+
+async function handleSetRoomTheme(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { slot?: unknown; itemCode?: unknown };
+  try { body = await request.json() as { slot?: unknown; itemCode?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (body.slot !== "wallpaper" && body.slot !== "flooring") return json({ error: "Invalid room theme slot" }, 400);
+  if (body.itemCode !== null && (typeof body.itemCode !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.itemCode))) return json({ error: "Invalid theme item code" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'"
+  ).bind(user.id).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+
+  let itemId: string | null = null;
+  if (body.itemCode !== null) {
+    const category = body.slot;
+    const item = await env.DB.prepare(
+      "SELECT i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id AND pi.pair_id = ? WHERE i.code = ? AND i.category = ?"
+    ).bind(pair.id, body.itemCode, category).first<{ id: string }>();
+    if (!item) return json({ error: "Theme item is not owned or does not match the selected slot" }, 409);
+    itemId = item.id;
+  }
+
+  if (body.slot === "wallpaper") {
+    await env.DB.prepare(
+      "INSERT INTO room_settings (pair_id, wallpaper_item_id) VALUES (?, ?) ON CONFLICT(pair_id) DO UPDATE SET wallpaper_item_id = excluded.wallpaper_item_id, updated_at = CURRENT_TIMESTAMP"
+    ).bind(pair.id, itemId).run();
+  } else {
+    await env.DB.prepare(
+      "INSERT INTO room_settings (pair_id, flooring_item_id) VALUES (?, ?) ON CONFLICT(pair_id) DO UPDATE SET flooring_item_id = excluded.flooring_item_id, updated_at = CURRENT_TIMESTAMP"
+    ).bind(pair.id, itemId).run();
+  }
+  return handleRoom(env, session);
+}
+
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
@@ -372,7 +450,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip") {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme") {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -388,6 +466,10 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/wardrobe") return handleWardrobe(env, session);
       if (request.method === "POST" && url.pathname === "/api/wardrobe/equip") return handleEquip(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/wardrobe/unequip") return handleUnequip(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/room") return handleRoom(env, session);
+      if (request.method === "POST" && url.pathname === "/api/room/place") return handlePlaceFurniture(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/room/remove") return handleRemoveFurniture(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/room/theme") return handleSetRoomTheme(request, env, session);
     }
     return json({ error: "Not found" }, 404);
   }
