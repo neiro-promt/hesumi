@@ -32,29 +32,18 @@ export default function App() {
   const [inviteInput, setInviteInput] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    WebApp.ready();
-    WebApp.expand();
-    fetch(`${apiBase}/api/health`)
-      .then((response) => {
-        if (!response.ok) throw new Error("API unavailable");
-        setApiStatus("ready");
-        setMessage("The little world is online.");
-      })
-      .catch(() => {
-        setApiStatus("unavailable");
-        setMessage("The game server is not connected yet.");
-      });
-  }, []);
-
   const loadQuests = async (sessionToken: string) => {
-    const response = await fetch(`${apiBase}/api/quests`, { headers: { authorization: `Bearer ${sessionToken}` } });
-    if (!response.ok) {
+    try {
+      const response = await fetch(`${apiBase}/api/quests`, { headers: { authorization: `Bearer ${sessionToken}` } });
+      if (!response.ok) {
+        setQuests([]);
+        return;
+      }
+      const data = await response.json() as { quests: Quest[] };
+      setQuests(data.quests);
+    } catch {
       setQuests([]);
-      return;
     }
-    const data = await response.json() as { quests: Quest[] };
-    setQuests(data.quests);
   };
 
   const loadPair = async (sessionToken: string) => {
@@ -86,6 +75,12 @@ export default function App() {
       const data = await response.json() as { token: string; user: { firstName: string } };
       setToken(data.token);
       setFirstName(data.user.firstName);
+      try {
+        sessionStorage.setItem("hesumi_session", data.token);
+        sessionStorage.setItem("hesumi_first_name", data.user.firstName);
+      } catch {
+        // The in-memory session still works if browser storage is unavailable.
+      }
       await loadPair(data.token);
       setMessage("Welcome in. Your shared story starts here.");
     } catch {
@@ -94,6 +89,65 @@ export default function App() {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    let mounted = true;
+    WebApp.ready();
+    WebApp.expand();
+
+    const bootstrap = async () => {
+      try {
+        const health = await fetch(`${apiBase}/api/health`);
+        if (!health.ok) throw new Error("API unavailable");
+        if (mounted) setApiStatus("ready");
+      } catch {
+        if (mounted) {
+          setApiStatus("unavailable");
+          setMessage("The game server is not connected yet.");
+        }
+        return;
+      }
+
+      let savedToken: string | null = null;
+      let savedName = "";
+      try {
+        savedToken = sessionStorage.getItem("hesumi_session");
+        savedName = sessionStorage.getItem("hesumi_first_name") ?? "";
+      } catch {
+        savedToken = null;
+      }
+
+      if (savedToken) {
+        try {
+          setToken(savedToken);
+          setFirstName(savedName);
+          await loadPair(savedToken);
+          if (mounted) setMessage(savedName ? `Welcome back, ${savedName}.` : "Welcome back to your shared world.");
+          return;
+        } catch {
+          try {
+            sessionStorage.removeItem("hesumi_session");
+            sessionStorage.removeItem("hesumi_first_name");
+          } catch {
+            // Ignore storage failures and fall back to Telegram auth.
+          }
+          setToken(null);
+          setPair(null);
+          setMembers([]);
+          setQuests([]);
+        }
+      }
+
+      if (WebApp.initData) {
+        await startAuth();
+      } else if (mounted) {
+        setMessage("Open Hesumi inside Telegram to sign in. Browser preview is not authenticated.");
+      }
+    };
+
+    void bootstrap();
+    return () => { mounted = false; };
+  }, []);
 
   const createPair = async () => {
     if (!token) return;
