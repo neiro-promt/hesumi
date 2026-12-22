@@ -11,6 +11,7 @@ Hesumi is a Telegram Mini App social RPG about two people raising one shared com
 - Pair creation, one-time invitation codes, invitation renewal and acceptance.
 - Shared pet care actions (feed, play, rest), XP, coins and server-side cooldown/daily limits.
 - Daily pair quests with action prerequisites and idempotent shared rewards.
+- Server-side level progression and configurable egg → baby → child → teen → adult stage thresholds.
 - GitHub Actions typecheck, unit tests and production build.
 
 This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
@@ -83,6 +84,7 @@ Current migrations:
 - `0002_pair_invite_expiry.sql`: seven-day invitation expiry.
 - `0003_pet_actions.sql`: idempotent pet-care activity log.
 - `0004_daily_quests.sql`: daily care quests and reward prerequisites.
+- `0005_evolution_stages.sql`: configurable evolution-stage thresholds.
 
 ## API overview
 
@@ -110,7 +112,7 @@ Pet-care requests require an idempotency UUID. The server enforces a 30-second p
 - Sessions are HMAC-signed, expire after 24 hours and are validated on every protected API request.
 - Pair membership is unique per user. Pair-scoped data is loaded through the authenticated user's membership.
 - Pair creation and invite acceptance use D1 batches to keep related writes atomic.
-- Pet rewards are server-authoritative and idempotent; client UI cannot choose reward amounts.
+- Pet rewards are server-authoritative and idempotent; client UI cannot choose reward amounts. Pet level and evolution stage are derived from XP on the server. Current stage thresholds are provisional data values; final character forms and stage artwork remain subject to visual approval.
 - Secrets belong in Worker secret bindings or ignored local `.dev.vars`, never in source control.
 
 Telegram bots do not have unrestricted access to arbitrary group chat history. Any future group-activity features must use only updates legitimately delivered to the bot and respect Telegram privacy settings.
