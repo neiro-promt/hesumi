@@ -183,6 +183,8 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
     return json({ error: "Care action is on cooldown, daily limit reached, or the pair is not active" }, 429);
   }
 
+  const actionPair = await env.DB.prepare("SELECT pair_id FROM pet_actions WHERE idempotency_key = ?").bind(body.idempotencyKey).first<{ pair_id: string }>();
+  if (actionPair) await evaluateAchievements(env, actionPair.pair_id);
   const state = await env.DB.prepare(
     "SELECT pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
   ).bind(body.idempotencyKey).first<Record<string, unknown>>();
@@ -243,6 +245,7 @@ async function handleCompleteQuest(request: Request, env: Env, session: Session)
     ).bind(completionKey, completionKey)
   ]);
   if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Quest already completed today" }, 409);
+  await evaluateAchievements(env, pair.id);
 
   const state = await env.DB.prepare(
     "SELECT pet.level AS pet_level, pet.xp AS pet_xp, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = ?"
@@ -500,7 +503,72 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
     "UPDATE pair_friendships SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND addressee_pair_id = ? AND status = 'pending'"
   ).bind(status, body.friendshipId, pair.id).run();
   if (result.meta.changes !== 1) return json({ error: "Friend request not found or already handled" }, 409);
+  if (status === "accepted") {
+    const relation = await env.DB.prepare("SELECT requester_pair_id, addressee_pair_id FROM pair_friendships WHERE id = ?").bind(body.friendshipId).first<{ requester_pair_id: string; addressee_pair_id: string }>();
+    if (relation) {
+      await evaluateAchievements(env, relation.requester_pair_id);
+      await evaluateAchievements(env, relation.addressee_pair_id);
+    }
+  }
   return handleSocialOverview(env, session);
+}
+
+
+async function evaluateAchievements(env: Env, pairId: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const stats = await env.DB.prepare(
+      "SELECT (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'feed') AS feed_actions, (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'play') AS play_actions, (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'rest') AS rest_actions, (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ?) AS total_care, (SELECT COUNT(*) FROM quest_completions WHERE pair_id = ?) AS quests_completed, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted' AND (requester_pair_id = ? OR addressee_pair_id = ?)) AS friends, (SELECT level FROM pets WHERE pair_id = ?) AS pet_level"
+    ).bind(pairId, pairId, pairId, pairId, pairId, pairId, pairId, pairId).first<{
+      feed_actions: number; play_actions: number; rest_actions: number; total_care: number;
+      quests_completed: number; friends: number; pet_level: number;
+    }>();
+    if (!stats) return;
+
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO pair_achievements (pair_id, achievement_id) SELECT ?, a.id FROM achievements a WHERE a.active = 1 AND CASE a.metric WHEN 'feed_actions' THEN ? WHEN 'play_actions' THEN ? WHEN 'rest_actions' THEN ? WHEN 'total_care' THEN ? WHEN 'quests_completed' THEN ? WHEN 'friends' THEN ? WHEN 'pet_level' THEN ? ELSE 0 END >= a.threshold"
+      ).bind(pairId, stats.feed_actions, stats.play_actions, stats.rest_actions, stats.total_care, stats.quests_completed, stats.friends, stats.pet_level),
+      env.DB.prepare(
+        "UPDATE pets SET xp = xp + (SELECT COALESCE(SUM(a.reward_xp), 0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id = a.id WHERE pa.pair_id = ? AND pa.rewarded = 0), level = MAX(level, CAST((xp + (SELECT COALESCE(SUM(a.reward_xp), 0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id = a.id WHERE pa.pair_id = ? AND pa.rewarded = 0)) / 100 AS INTEGER) + 1), stage = COALESCE((SELECT es.stage FROM evolution_stages es WHERE es.species = pets.species AND es.min_level <= MAX(level, CAST((xp + (SELECT COALESCE(SUM(a.reward_xp), 0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id = a.id WHERE pa.pair_id = ? AND pa.rewarded = 0)) / 100 AS INTEGER) + 1) ORDER BY es.min_level DESC LIMIT 1), stage), updated_at = CURRENT_TIMESTAMP WHERE pair_id = ? AND changes() > 0"
+      ).bind(pairId, pairId, pairId, pairId),
+      env.DB.prepare(
+        "UPDATE wallets SET balance = balance + (SELECT COALESCE(SUM(a.reward_coins), 0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id = a.id WHERE pa.pair_id = ? AND pa.rewarded = 0), updated_at = CURRENT_TIMESTAMP WHERE pair_id = ? AND changes() = 1"
+      ).bind(pairId, pairId),
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT lower(hex(randomblob(16))), pa.pair_id, NULL, a.reward_coins, 'achievement:' || a.code, 'achievement:' || pa.pair_id || ':' || a.code FROM pair_achievements pa JOIN achievements a ON a.id = pa.achievement_id WHERE pa.pair_id = ? AND pa.rewarded = 0 AND a.reward_coins > 0 AND changes() = 1"
+      ).bind(pairId),
+      env.DB.prepare(
+        "UPDATE pair_achievements SET rewarded = 1 WHERE pair_id = ? AND rewarded = 0"
+      ).bind(pairId)
+    ]);
+    if (((results[0] as D1Change)?.meta?.changes ?? 0) === 0) break;
+  }
+}
+
+async function handleAchievements(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  await evaluateAchievements(env, pair.id);
+  const stats = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'feed') AS feed_actions, (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'play') AS play_actions, (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'rest') AS rest_actions, (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ?) AS total_care, (SELECT COUNT(*) FROM quest_completions WHERE pair_id = ?) AS quests_completed, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted' AND (requester_pair_id = ? OR addressee_pair_id = ?)) AS friends, (SELECT level FROM pets WHERE pair_id = ?) AS pet_level"
+  ).bind(pair.id, pair.id, pair.id, pair.id, pair.id, pair.id, pair.id, pair.id).first<Record<string, number>>();
+  const achievements = await env.DB.prepare(
+    "SELECT a.code, a.title, a.description, a.metric, a.threshold, a.reward_xp, a.reward_coins, a.icon_key, CASE a.metric WHEN 'feed_actions' THEN ? WHEN 'play_actions' THEN ? WHEN 'rest_actions' THEN ? WHEN 'total_care' THEN ? WHEN 'quests_completed' THEN ? WHEN 'friends' THEN ? WHEN 'pet_level' THEN ? ELSE 0 END AS progress, CASE WHEN pa.achievement_id IS NULL THEN 0 ELSE 1 END AS unlocked, pa.unlocked_at FROM achievements a LEFT JOIN pair_achievements pa ON pa.achievement_id = a.id AND pa.pair_id = ? WHERE a.active = 1 ORDER BY a.threshold, a.code"
+  ).bind(stats?.feed_actions ?? 0, stats?.play_actions ?? 0, stats?.rest_actions ?? 0, stats?.total_care ?? 0, stats?.quests_completed ?? 0, stats?.friends ?? 0, stats?.pet_level ?? 1, pair.id).all();
+  return json({ achievements: achievements.results });
+}
+
+async function handleLeaderboard(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const rows = await env.DB.prepare(
+    "SELECT ROW_NUMBER() OVER (ORDER BY pet.level DESC, pet.xp DESC, p.created_at ASC) AS rank, p.id AS pair_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, (SELECT u.first_name FROM pair_members pm2 JOIN users u ON u.id = pm2.user_id WHERE pm2.pair_id = p.id ORDER BY CASE pm2.role WHEN 'owner' THEN 0 ELSE 1 END LIMIT 1) AS pair_name FROM pairs p JOIN pets pet ON pet.pair_id = p.id WHERE p.status = 'active' AND (p.id = ? OR p.id IN (SELECT CASE WHEN requester_pair_id = ? THEN addressee_pair_id ELSE requester_pair_id END FROM pair_friendships WHERE status = 'accepted' AND (requester_pair_id = ? OR addressee_pair_id = ?))) ORDER BY rank LIMIT 50"
+  ).bind(pair.id, pair.id, pair.id, pair.id).all();
+  return json({ entries: rows.results, scope: "you_and_friends" });
 }
 
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
@@ -539,7 +607,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond") {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard") {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -563,6 +631,8 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/social/code") return handleCreateFriendCode(env, session);
       if (request.method === "POST" && url.pathname === "/api/social/request") return handleFriendRequest(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/social/respond") return handleRespondFriendRequest(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/achievements") return handleAchievements(env, session);
+      if (request.method === "GET" && url.pathname === "/api/leaderboard") return handleLeaderboard(env, session);
     }
     return json({ error: "Not found" }, 404);
   }
