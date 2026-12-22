@@ -16,7 +16,7 @@ def check(condition: bool, message: str) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 7, f"Expected 7 migrations, found {len(migrations)}")
+    check(len(migrations) == 8, f"Expected 8 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -209,6 +209,55 @@ def set_room_theme(db: sqlite3.Connection, pair_id: str, code: str, slot: str) -
     return db.execute("SELECT changes()").fetchone()[0]
 
 
+
+def evaluate_achievements(db: sqlite3.Connection, pair_id: str) -> None:
+    for _ in range(3):
+        stats = db.execute(
+            """SELECT
+              (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'feed') AS feed_actions,
+              (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'play') AS play_actions,
+              (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ? AND action = 'rest') AS rest_actions,
+              (SELECT COUNT(*) FROM pet_actions WHERE pair_id = ?) AS total_care,
+              (SELECT COUNT(*) FROM quest_completions WHERE pair_id = ?) AS quests_completed,
+              (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted' AND (requester_pair_id = ? OR addressee_pair_id = ?)) AS friends,
+              (SELECT level FROM pets WHERE pair_id = ?) AS pet_level""",
+            (pair_id, pair_id, pair_id, pair_id, pair_id, pair_id, pair_id, pair_id),
+        ).fetchone()
+        db.execute(
+            """INSERT OR IGNORE INTO pair_achievements (pair_id, achievement_id)
+            SELECT ?, a.id FROM achievements a WHERE a.active = 1 AND
+            CASE a.metric WHEN 'feed_actions' THEN ? WHEN 'play_actions' THEN ?
+              WHEN 'rest_actions' THEN ? WHEN 'total_care' THEN ? WHEN 'quests_completed' THEN ?
+              WHEN 'friends' THEN ? WHEN 'pet_level' THEN ? ELSE 0 END >= a.threshold""",
+            (pair_id, *stats),
+        )
+        inserted = db.execute("SELECT changes()").fetchone()[0]
+        db.execute(
+            """UPDATE pets SET
+              xp = xp + (SELECT COALESCE(SUM(a.reward_xp),0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id=a.id WHERE pa.pair_id=? AND pa.rewarded=0),
+              level = MAX(level, CAST((xp + (SELECT COALESCE(SUM(a.reward_xp),0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id=a.id WHERE pa.pair_id=? AND pa.rewarded=0))/100 AS INTEGER)+1),
+              stage = COALESCE((SELECT es.stage FROM evolution_stages es WHERE es.species=pets.species AND es.min_level<=MAX(level,CAST((xp+(SELECT COALESCE(SUM(a.reward_xp),0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id=a.id WHERE pa.pair_id=? AND pa.rewarded=0))/100 AS INTEGER)+1) ORDER BY es.min_level DESC LIMIT 1),stage),
+              updated_at=CURRENT_TIMESTAMP WHERE pair_id=? AND changes()>0""",
+            (pair_id, pair_id, pair_id, pair_id),
+        )
+        db.execute(
+            """UPDATE wallets SET balance=balance+(SELECT COALESCE(SUM(a.reward_coins),0) FROM achievements a JOIN pair_achievements pa ON pa.achievement_id=a.id WHERE pa.pair_id=? AND pa.rewarded=0),
+            updated_at=CURRENT_TIMESTAMP WHERE pair_id=? AND changes()=1""",
+            (pair_id, pair_id),
+        )
+        db.execute(
+            """INSERT OR IGNORE INTO ledger(id,pair_id,actor_user_id,amount,reason,idempotency_key)
+            SELECT ?,pa.pair_id,NULL,a.reward_coins,'achievement:'||a.code,'achievement:'||pa.pair_id||':'||a.code
+            FROM pair_achievements pa JOIN achievements a ON a.id=pa.achievement_id
+            WHERE pa.pair_id=? AND pa.rewarded=0 AND a.reward_coins>0 AND changes()=1""",
+            (str(uuid.uuid4()), pair_id),
+        )
+        db.execute("UPDATE pair_achievements SET rewarded=1 WHERE pair_id=? AND rewarded=0", (pair_id,))
+        if inserted == 0:
+            break
+    db.commit()
+
+
 def main() -> None:
     db = sqlite3.connect(":memory:")
     apply_migrations(db)
@@ -302,7 +351,31 @@ def main() -> None:
     check(db.execute("SELECT COUNT(*) FROM pair_friend_codes WHERE code_hash = 'friend-hash-a'").fetchone()[0] == 0, "Rotating a friend code must invalidate the previous hash")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after social operations")
 
-    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, shop, wardrobe, room placement, themes, social requests, and membership isolation.")
+    evaluate_achievements(db, pair_id)
+    evaluate_achievements(db, other_pair)
+    first_pair_achievements = db.execute(
+        "SELECT COUNT(*) FROM pair_achievements WHERE pair_id = ? AND rewarded = 1", (pair_id,)
+    ).fetchone()[0]
+    check(first_pair_achievements == 2, f"First pair should unlock feed and friend achievements, got {first_pair_achievements}")
+    check(db.execute("SELECT xp FROM pets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 120, "Achievement XP should be granted")
+    check(db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 7, "Achievement coins should be granted")
+    check(db.execute("SELECT COUNT(*) FROM pair_achievements WHERE pair_id = ? AND rewarded = 1", (other_pair,)).fetchone()[0] == 1, "Friend achievement should also reward the invited pair")
+    before = db.execute("SELECT xp FROM pets WHERE pair_id = ?", (pair_id,)).fetchone()[0]
+    evaluate_achievements(db, pair_id)
+    check(db.execute("SELECT xp FROM pets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == before, "Achievement rewards must not repeat")
+
+    leaderboard = db.execute(
+        """SELECT p.id, pet.level, pet.xp FROM pairs p JOIN pets pet ON pet.pair_id=p.id
+        WHERE p.status='active' AND (p.id=? OR p.id IN (
+          SELECT CASE WHEN requester_pair_id=? THEN addressee_pair_id ELSE requester_pair_id END
+          FROM pair_friendships WHERE status='accepted' AND (requester_pair_id=? OR addressee_pair_id=?)
+        )) ORDER BY pet.level DESC, pet.xp DESC""",
+        (pair_id, pair_id, pair_id, pair_id),
+    ).fetchall()
+    check(len(leaderboard) == 2 and leaderboard[0][0] == pair_id, "Friends leaderboard should include the pair and its accepted friend")
+
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after achievement operations")
+    print("D1 SQL integration checks passed: migrations, pair invite, care, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard scope and idempotent rewards.")
 
 
 if __name__ == "__main__":
