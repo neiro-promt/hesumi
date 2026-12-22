@@ -143,6 +143,23 @@ async function handleAcceptInvite(request: Request, env: Env, session: Session):
   return json({ pair }, 200);
 }
 
+
+async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM pairs p JOIN pair_members pm ON pm.pair_id = p.id WHERE pm.user_id = ? AND pm.role = 'owner' AND p.status = 'pending'"
+  ).bind(user.id).first<{ id: string }>();
+  if (!pair) return json({ error: "No pending pair invitation to renew" }, 404);
+
+  const inviteCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const inviteHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(inviteCode)));
+  await env.DB.prepare(
+    "UPDATE pairs SET invite_code_hash = ?, invite_expires_at = datetime('now', '+7 days') WHERE id = ? AND status = 'pending'"
+  ).bind(inviteHash, pair.id).run();
+  return json({ pairId: pair.id, inviteCode, inviteExpiresInDays: 7 });
+}
+
 async function handleMyPair(env: Env, session: Session): Promise<Response> {
   const pair = await env.DB.prepare(
     "SELECT p.id, p.status, p.created_at, p.activated_at, pet.id AS pet_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id LEFT JOIN pets pet ON pet.pair_id = p.id WHERE u.telegram_id = ?"
@@ -168,6 +185,7 @@ export default {
       if (!session) return json({ error: "Unauthorized" }, 401);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
       if (request.method === "GET" && url.pathname === "/api/pairs/me") return handleMyPair(env, session);
     }
     return json({ error: "Not found" }, 404);
