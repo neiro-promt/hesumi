@@ -581,9 +581,12 @@ async function handleAdminEvolution(request: Request, env: Env, adminTelegramId:
   if (typeof body.stage !== "string" || !["egg", "baby", "child", "teen", "adult"].includes(body.stage)) return json({ error: "Invalid evolution stage" }, 400);
   if (!Number.isInteger(body.minLevel) || (body.minLevel as number) < 1 || (body.minLevel as number) > 1000) return json({ error: "Invalid minimum level" }, 400);
   const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
-  const result = await env.DB.prepare("UPDATE evolution_stages SET min_level = ? WHERE species = ? AND stage = ?").bind(body.minLevel, body.species, body.stage).run();
-  if (result.meta.changes !== 1) return json({ error: "Evolution rule not found" }, 404);
-  await writeAdminAudit(env, adminTelegramId, "update_evolution_stage", "evolution_stage", body.species + ":" + body.stage, reason, { minLevel: body.minLevel });
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE evolution_stages SET min_level = ? WHERE species = ? AND stage = ?").bind(body.minLevel, body.species, body.stage),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_evolution_stage', 'evolution_stage', ?, ?, ? WHERE changes() = 1")
+      .bind(crypto.randomUUID(), adminTelegramId, body.species + ":" + body.stage, reason, JSON.stringify({ minLevel: body.minLevel }))
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Evolution rule not found" }, 404);
   return json({ updated: true });
 }
 
@@ -596,11 +599,13 @@ async function handleAdminQuest(request: Request, env: Env, adminTelegramId: str
   if (typeof body.active !== "boolean") return json({ error: "Invalid active flag" }, 400);
   if (typeof body.title !== "string" || body.title.length < 2 || body.title.length > 80 || typeof body.description !== "string" || body.description.length > 500) return json({ error: "Invalid quest text" }, 400);
   const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
-  const result = await env.DB.prepare(
-    "UPDATE quests SET title = ?, description = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?"
-  ).bind(body.title, body.description, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code).run();
-  if (result.meta.changes !== 1) return json({ error: "Quest not found" }, 404);
-  await writeAdminAudit(env, adminTelegramId, "update_quest", "quest", body.code, reason, { rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active });
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE quests SET title = ?, description = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?")
+      .bind(body.title, body.description, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_quest', 'quest', ?, ?, ? WHERE changes() = 1")
+      .bind(crypto.randomUUID(), adminTelegramId, body.code, reason, JSON.stringify({ rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active }))
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Quest not found" }, 404);
   return json({ updated: true });
 }
 
@@ -613,11 +618,13 @@ async function handleAdminAchievement(request: Request, env: Env, adminTelegramI
   if (!Number.isInteger(body.rewardCoins) || (body.rewardCoins as number) < 0 || (body.rewardCoins as number) > 10000) return json({ error: "Invalid coin reward" }, 400);
   if (typeof body.active !== "boolean") return json({ error: "Invalid active flag" }, 400);
   const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 300) : null;
-  const result = await env.DB.prepare(
-    "UPDATE achievements SET threshold = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?"
-  ).bind(body.threshold, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code).run();
-  if (result.meta.changes !== 1) return json({ error: "Achievement not found" }, 404);
-  await writeAdminAudit(env, adminTelegramId, "update_achievement", "achievement", body.code, reason, { threshold: body.threshold, rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active });
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE achievements SET threshold = ?, reward_xp = ?, reward_coins = ?, active = ? WHERE code = ?")
+      .bind(body.threshold, body.rewardXp, body.rewardCoins, body.active ? 1 : 0, body.code),
+    env.DB.prepare("INSERT INTO admin_audit_log (id, admin_telegram_id, action, target_type, target_id, reason, metadata_json) SELECT ?, ?, 'update_achievement', 'achievement', ?, ?, ? WHERE changes() = 1")
+      .bind(crypto.randomUUID(), adminTelegramId, body.code, reason, JSON.stringify({ threshold: body.threshold, rewardXp: body.rewardXp, rewardCoins: body.rewardCoins, active: body.active }))
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Achievement not found" }, 404);
   return json({ updated: true });
 }
 
@@ -627,6 +634,8 @@ async function handleAdminBan(request: Request, env: Env, adminTelegramId: strin
   if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId) || typeof body.banned !== "boolean") return json({ error: "Invalid moderation target" }, 400);
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
   if (body.banned && reason.length < 3) return json({ error: "A reason is required to ban an account" }, 400);
+  const adminIds = (env.ADMIN_TELEGRAM_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (adminIds.includes(body.telegramId)) return json({ error: "Admin accounts cannot be moderated through this endpoint" }, 400);
   const target = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(body.telegramId).first<{ id: number }>();
   if (!target) return json({ error: "User not found" }, 404);
   await env.DB.batch([
