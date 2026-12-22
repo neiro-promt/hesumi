@@ -414,6 +414,90 @@ async function handleSetRoomTheme(request: Request, env: Env, session: Session):
   return handleRoom(env, session);
 }
 
+
+async function handleCreateFriendCode(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const codeHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code)));
+  await env.DB.prepare(
+    "INSERT INTO pair_friend_codes (pair_id, code_hash) VALUES (?, ?) ON CONFLICT(pair_id) DO UPDATE SET code_hash = excluded.code_hash, created_at = CURRENT_TIMESTAMP"
+  ).bind(pair.id, codeHash).run();
+  return json({ friendCode: code });
+}
+
+async function handleSocialOverview(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+
+  const friends = await env.DB.prepare(
+    "SELECT pf.id AS friendship_id, other.id AS pair_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, (SELECT u.first_name FROM pair_members pm2 JOIN users u ON u.id = pm2.user_id WHERE pm2.pair_id = other.id ORDER BY CASE pm2.role WHEN 'owner' THEN 0 ELSE 1 END LIMIT 1) AS friend_name FROM pair_friendships pf JOIN pairs other ON other.id = CASE WHEN pf.requester_pair_id = ? THEN pf.addressee_pair_id ELSE pf.requester_pair_id END LEFT JOIN pets pet ON pet.pair_id = other.id WHERE pf.status = 'accepted' AND (pf.requester_pair_id = ? OR pf.addressee_pair_id = ?) ORDER BY pf.updated_at DESC"
+  ).bind(pair.id, pair.id, pair.id).all();
+  const incoming = await env.DB.prepare(
+    "SELECT pf.id AS friendship_id, pf.created_at, p.id AS pair_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, (SELECT u.first_name FROM pair_members pm2 JOIN users u ON u.id = pm2.user_id WHERE pm2.pair_id = p.id ORDER BY CASE pm2.role WHEN 'owner' THEN 0 ELSE 1 END LIMIT 1) AS friend_name FROM pair_friendships pf JOIN pairs p ON p.id = pf.requester_pair_id LEFT JOIN pets pet ON pet.pair_id = p.id WHERE pf.addressee_pair_id = ? AND pf.status = 'pending' ORDER BY pf.created_at DESC"
+  ).bind(pair.id).all();
+  const outgoing = await env.DB.prepare(
+    "SELECT pf.id AS friendship_id, pf.created_at, p.id AS pair_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, (SELECT u.first_name FROM pair_members pm2 JOIN users u ON u.id = pm2.user_id WHERE pm2.pair_id = p.id ORDER BY CASE pm2.role WHEN 'owner' THEN 0 ELSE 1 END LIMIT 1) AS friend_name FROM pair_friendships pf JOIN pairs p ON p.id = pf.addressee_pair_id LEFT JOIN pets pet ON pet.pair_id = p.id WHERE pf.requester_pair_id = ? AND pf.status = 'pending' ORDER BY pf.created_at DESC"
+  ).bind(pair.id).all();
+  return json({ friends: friends.results, incoming: incoming.results, outgoing: outgoing.results });
+}
+
+async function handleFriendRequest(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { friendCode?: unknown };
+  try { body = await request.json() as { friendCode?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.friendCode !== "string" || !/^[0-9a-f]{32}$/i.test(body.friendCode)) return json({ error: "Invalid friend code" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'"
+  ).bind(user.id).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const codeHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.friendCode)));
+  const target = await env.DB.prepare(
+    "SELECT p.id FROM pair_friend_codes fc JOIN pairs p ON p.id = fc.pair_id WHERE fc.code_hash = ? AND p.status = 'active'"
+  ).bind(codeHash).first<{ id: string }>();
+  if (!target) return json({ error: "Friend code is invalid or expired" }, 404);
+  if (target.id === pair.id) return json({ error: "You cannot add your own pair" }, 400);
+
+  const pendingCount = await env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM pair_friendships WHERE requester_pair_id = ? AND status = 'pending'"
+  ).bind(pair.id).first<{ count: number }>();
+  if ((pendingCount?.count ?? 0) >= 20) return json({ error: "Too many pending friend requests" }, 429);
+
+  const low = pair.id < target.id ? pair.id : target.id;
+  const high = pair.id < target.id ? target.id : pair.id;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO pair_friendships (id, pair_low_id, pair_high_id, requester_pair_id, addressee_pair_id, requested_by_user_id) VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind(crypto.randomUUID(), low, high, pair.id, target.id, user.id).run();
+  } catch {
+    return json({ error: "A friendship or request already exists between these pairs" }, 409);
+  }
+  return json({ requested: true });
+}
+
+async function handleRespondFriendRequest(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { friendshipId?: unknown; decision?: unknown };
+  try { body = await request.json() as { friendshipId?: unknown; decision?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.friendshipId !== "string" || typeof body.decision !== "string" || !["accept", "reject"].includes(body.decision)) return json({ error: "Invalid response" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'"
+  ).bind(user.id).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const status = body.decision === "accept" ? "accepted" : "rejected";
+  const result = await env.DB.prepare(
+    "UPDATE pair_friendships SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND addressee_pair_id = ? AND status = 'pending'"
+  ).bind(status, body.friendshipId, pair.id).run();
+  if (result.meta.changes !== 1) return json({ error: "Friend request not found or already handled" }, 409);
+  return handleSocialOverview(env, session);
+}
+
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
@@ -450,7 +534,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme") {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond") {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -470,6 +554,10 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/room/place") return handlePlaceFurniture(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/room/remove") return handleRemoveFurniture(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/room/theme") return handleSetRoomTheme(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/social") return handleSocialOverview(env, session);
+      if (request.method === "POST" && url.pathname === "/api/social/code") return handleCreateFriendCode(env, session);
+      if (request.method === "POST" && url.pathname === "/api/social/request") return handleFriendRequest(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/social/respond") return handleRespondFriendRequest(request, env, session);
     }
     return json({ error: "Not found" }, 404);
   }
