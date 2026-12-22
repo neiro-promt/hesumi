@@ -245,6 +245,7 @@ async function handleCompleteQuest(request: Request, env: Env, session: Session)
     ).bind(completionKey, completionKey)
   ]);
   if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Quest already completed today" }, 409);
+  await evaluateAchievements(env, pair.id);
 
   const state = await env.DB.prepare(
     "SELECT pet.level AS pet_level, pet.xp AS pet_xp, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = ?"
