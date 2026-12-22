@@ -46,3 +46,5 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .care-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
 .care-actions button{height:48px;border:1px solid #66536b;border-radius:11px;background:#3a3047;color:#f8dfcf;font:10px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.7px;cursor:pointer}
 .care-actions button span{display:block;margin-top:3px;color:#e8bc88;font-size:13px}
+
+.pet-scene-loading{height:205px;display:grid;place-items:center;color:#a99bb2;font:9px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1.2px}
