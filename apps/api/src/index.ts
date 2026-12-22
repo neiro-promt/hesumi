@@ -4,12 +4,14 @@ interface Env {
   SESSION_SECRET: string;
 }
 
+type Session = { telegramId: string; expiresAt: number };
+type D1Change = { meta?: { changes?: number } };
+
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
 async function hmac(keyBytes: Uint8Array, value: string): Promise<ArrayBuffer> {
-  const keyBuffer = new Uint8Array(keyBytes).buffer;
-  const key = await crypto.subtle.importKey("raw", keyBuffer, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const key = await crypto.subtle.importKey("raw", new Uint8Array(keyBytes).buffer, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
 }
 
@@ -24,6 +26,15 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function base64UrlEncode(value: string): string {
+  return btoa(value).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+function base64UrlDecode(value: string): string {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  return atob(normalized + "=".repeat((4 - normalized.length % 4) % 4));
+}
+
 export async function verifyTelegramInitData(initData: string, botToken: string, nowSeconds = Math.floor(Date.now() / 1000)) {
   const params = new URLSearchParams(initData);
   const suppliedHash = params.get("hash");
@@ -34,11 +45,7 @@ export async function verifyTelegramInitData(initData: string, botToken: string,
   params.delete("hash");
   const entries: [string, string][] = [];
   params.forEach((value, key) => entries.push([key, value]));
-  const dataCheckString = entries
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-
+  const dataCheckString = entries.sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("\n");
   const secretKey = await hmac(new TextEncoder().encode("WebAppData"), botToken);
   const calculatedHash = hex(await hmac(new Uint8Array(secretKey), dataCheckString));
   if (!constantTimeEqual(calculatedHash, suppliedHash.toLowerCase())) throw new Error("Invalid signature");
@@ -51,24 +58,100 @@ export async function verifyTelegramInitData(initData: string, botToken: string,
 }
 
 async function issueSession(telegramId: string, secret: string): Promise<string> {
-  const payload = btoa(JSON.stringify({ sub: telegramId, exp: Math.floor(Date.now() / 1000) + 86400 }));
+  const payload = base64UrlEncode(JSON.stringify({ sub: telegramId, exp: Math.floor(Date.now() / 1000) + 86400 }));
   const signature = hex(await hmac(new TextEncoder().encode(secret), payload));
   return `${payload}.${signature}`;
 }
 
-async function handleAuth(request: Request, env: Env): Promise<Response> {
-  const body = await request.json() as { initData?: unknown };
-  if (typeof body.initData !== "string" || body.initData.length > 8192) return json({ error: "Invalid request" }, 400);
+export async function verifySession(token: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): Promise<Session> {
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra) throw new Error("Invalid session");
+  const expected = hex(await hmac(new TextEncoder().encode(secret), payload));
+  if (!constantTimeEqual(expected, signature)) throw new Error("Invalid session signature");
+  const data = JSON.parse(base64UrlDecode(payload)) as { sub?: string; exp?: number };
+  if (!data.sub || !Number.isInteger(data.exp) || !data.exp || data.exp <= nowSeconds) throw new Error("Expired session");
+  return { telegramId: data.sub, expiresAt: data.exp };
+}
+
+async function authenticate(request: Request, env: Env): Promise<Session | null> {
+  const authorization = request.headers.get("authorization");
+  if (!authorization?.startsWith("Bearer ")) return null;
   try {
-    const identity = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
-    await env.DB.prepare(
-      "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
-    ).bind(identity.telegramId, identity.firstName, identity.username).run();
-    const token = await issueSession(identity.telegramId, env.SESSION_SECRET);
-    return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
+    return await verifySession(authorization.slice(7), env.SESSION_SECRET);
+  } catch {
+    return null;
+  }
+}
+
+async function handleAuth(request: Request, env: Env): Promise<Response> {
+  let body: { initData?: unknown };
+  try { body = await request.json() as { initData?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.initData !== "string" || body.initData.length > 8192) return json({ error: "Invalid request" }, 400);
+
+  let identity: Awaited<ReturnType<typeof verifyTelegramInitData>>;
+  try {
+    identity = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
   } catch {
     return json({ error: "Telegram authentication failed" }, 401);
   }
+
+  await env.DB.prepare(
+    "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
+  ).bind(identity.telegramId, identity.firstName, identity.username).run();
+  const token = await issueSession(identity.telegramId, env.SESSION_SECRET);
+  return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
+}
+
+async function handleCreatePair(env: Env, session: Session): Promise<Response> {
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const pairId = crypto.randomUUID();
+  const inviteCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const inviteHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(inviteCode)));
+  const batch = await env.DB.batch([
+    env.DB.prepare("INSERT INTO pairs (id, invite_code_hash, invite_expires_at) VALUES (?, ?, datetime('now', '+7 days'))").bind(pairId, inviteHash),
+    env.DB.prepare("INSERT INTO pair_members (pair_id, user_id, role) VALUES (?, ?, 'owner')").bind(pairId, user.id),
+    env.DB.prepare("INSERT INTO pets (id, pair_id, name, species, stage) VALUES (?, ?, 'Mochi', 'sproutling', 'egg')").bind(crypto.randomUUID(), pairId),
+    env.DB.prepare("INSERT INTO wallets (pair_id, balance) VALUES (?, 0)").bind(pairId)
+  ]);
+  if (batch.length !== 4) return json({ error: "Could not create pair" }, 500);
+  return json({ pair: { id: pairId, status: "pending" }, inviteCode, inviteExpiresInDays: 7 }, 201);
+}
+
+async function handleAcceptInvite(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { inviteCode?: unknown };
+  try { body = await request.json() as { inviteCode?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.inviteCode !== "string" || !/^[a-f0-9]{32}$/i.test(body.inviteCode)) return json({ error: "Invalid invitation code" }, 400);
+
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const inviteHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.inviteCode.toLowerCase())));
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO pair_members (pair_id, user_id, role) SELECT p.id, ?, 'partner' FROM pairs p WHERE p.invite_code_hash = ? AND p.status = 'pending' AND p.invite_expires_at > CURRENT_TIMESTAMP AND (SELECT COUNT(*) FROM pair_members pm WHERE pm.pair_id = p.id) = 1 AND NOT EXISTS (SELECT 1 FROM pair_members mine WHERE mine.user_id = ?)"
+    ).bind(user.id, inviteHash, user.id),
+    env.DB.prepare(
+      "UPDATE pairs SET status = 'active', activated_at = CURRENT_TIMESTAMP, invite_code_hash = NULL WHERE id = (SELECT pair_id FROM pair_members WHERE user_id = ?) AND status = 'pending' AND (SELECT COUNT(*) FROM pair_members WHERE pair_id = pairs.id) = 2"
+    ).bind(user.id)
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Invitation is invalid, expired, or already used" }, 409);
+
+  const pair = await env.DB.prepare(
+    "SELECT p.id, p.status, p.activated_at FROM pairs p JOIN pair_members pm ON pm.pair_id = p.id WHERE pm.user_id = ?"
+  ).bind(user.id).first<{ id: string; status: string; activated_at: string | null }>();
+  return json({ pair }, 200);
+}
+
+async function handleMyPair(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id, p.status, p.created_at, p.activated_at, pet.id AS pet_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id LEFT JOIN pets pet ON pet.pair_id = p.id WHERE u.telegram_id = ?"
+  ).bind(session.telegramId).first<Record<string, unknown>>();
+  if (!pair) return json({ pair: null });
+  const members = await env.DB.prepare(
+    "SELECT u.first_name, u.username, pm.role, pm.joined_at FROM pair_members pm JOIN users u ON u.id = pm.user_id WHERE pm.pair_id = ? ORDER BY CASE pm.role WHEN 'owner' THEN 0 ELSE 1 END"
+  ).bind(pair.id).all();
+  return json({ pair, members: members.results });
 }
 
 export default {
@@ -78,6 +161,14 @@ export default {
     if (request.method === "POST" && url.pathname === "/api/auth/telegram") {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET) return json({ error: "Authentication is not configured" }, 503);
       return handleAuth(request, env);
+    }
+    if (url.pathname.startsWith("/api/pairs/")) {
+      if (!env.SESSION_SECRET) return json({ error: "Authentication is not configured" }, 503);
+      const session = await authenticate(request, env);
+      if (!session) return json({ error: "Unauthorized" }, 401);
+      if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
+      if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/pairs/me") return handleMyPair(env, session);
     }
     return json({ error: "Not found" }, 404);
   }
