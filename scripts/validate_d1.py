@@ -263,7 +263,7 @@ def apply_needs_decay(db: sqlite3.Connection, pair_id: str) -> int:
     db.execute(
         """UPDATE pets SET
           hunger = MAX(0, hunger - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) * 4),
-          happiness = MAX(0, happiness - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER),
+          happiness = MAX(0, happiness - CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER)),
           energy = MIN(100, energy + CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) * 2),
           last_needs_update_at = datetime(COALESCE(last_needs_update_at, created_at), '+' || CAST((julianday('now') - julianday(COALESCE(last_needs_update_at, created_at))) * 24 AS INTEGER) || ' hours'),
           updated_at = CURRENT_TIMESTAMP
