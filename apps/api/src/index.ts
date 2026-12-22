@@ -164,10 +164,10 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
       "UPDATE pets SET hunger = MIN(100, MAX(0, hunger + CASE ? WHEN 'feed' THEN 20 WHEN 'rest' THEN -5 ELSE 0 END)), happiness = MIN(100, MAX(0, happiness + CASE ? WHEN 'play' THEN 20 WHEN 'feed' THEN 2 ELSE 0 END)), energy = MIN(100, MAX(0, energy + CASE ? WHEN 'rest' THEN 25 WHEN 'play' THEN -10 ELSE 0 END)), xp = xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END, level = MAX(level, CAST((xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END) / 100 AS INTEGER) + 1), updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
     ).bind(action, action, action, action, action, body.idempotencyKey),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, pair_id, actor_user_id, 1, 'pet_action:' || action, 'pet-action:' || idempotency_key FROM pet_actions WHERE idempotency_key = ?"
+      "INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, pair_id, actor_user_id, 1, 'pet_action:' || action, 'pet-action:' || idempotency_key FROM pet_actions WHERE idempotency_key = ? AND changes() = 1"
     ).bind(crypto.randomUUID(), body.idempotencyKey),
     env.DB.prepare(
-      "UPDATE wallets SET balance = balance + 1, updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
+      "UPDATE wallets SET balance = balance + 1, updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?) AND changes() = 1"
     ).bind(body.idempotencyKey)
   ]);
   if ((results[0] as D1Change)?.meta?.changes !== 1) {
