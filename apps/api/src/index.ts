@@ -196,7 +196,7 @@ async function handleRotateInvite(env: Env, session: Session): Promise<Response>
 
 async function handleMyPair(env: Env, session: Session): Promise<Response> {
   const pair = await env.DB.prepare(
-    "SELECT p.id, p.status, p.created_at, p.activated_at, pet.id AS pet_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id LEFT JOIN pets pet ON pet.pair_id = p.id WHERE u.telegram_id = ?"
+    "SELECT p.id, p.status, p.created_at, p.activated_at, pet.id AS pet_id, pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id LEFT JOIN pets pet ON pet.pair_id = p.id LEFT JOIN wallets w ON w.pair_id = p.id WHERE u.telegram_id = ?"
   ).bind(session.telegramId).first<Record<string, unknown>>();
   if (!pair) return json({ pair: null });
   const members = await env.DB.prepare(
