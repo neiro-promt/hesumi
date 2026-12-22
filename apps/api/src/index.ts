@@ -250,6 +250,92 @@ async function handleCompleteQuest(request: Request, env: Env, session: Session)
   return json({ completed: body.code, rewards: { xp: quest.reward_xp, coins: quest.reward_coins }, state });
 }
 
+
+async function handleShopCatalog(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id, w.balance FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id JOIN wallets w ON w.pair_id = p.id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string; balance: number }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const items = await env.DB.prepare(
+    "SELECT id, code, name, description, category, slot, price_coins, rarity, asset_key, metadata_json FROM items WHERE active = 1 ORDER BY category, price_coins, name"
+  ).all();
+  return json({ items: items.results, balance: pair.balance });
+}
+
+async function handlePurchase(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { itemCode?: unknown; idempotencyKey?: unknown };
+  try { body = await request.json() as { itemCode?: unknown; idempotencyKey?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.itemCode !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.itemCode)) return json({ error: "Invalid item code" }, 400);
+  if (typeof body.idempotencyKey !== "string" || !/^[0-9a-f-]{36}$/i.test(body.idempotencyKey)) return json({ error: "Invalid idempotency key" }, 400);
+
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active'"
+  ).bind(user.id).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO shop_purchases (idempotency_key, pair_id, actor_user_id, item_id, price_coins) SELECT ?, pm.pair_id, ?, i.id, i.price_coins FROM items i JOIN pair_members pm ON pm.user_id = ? JOIN pairs p ON p.id = pm.pair_id JOIN wallets w ON w.pair_id = p.id WHERE i.code = ? AND i.active = 1 AND p.status = 'active' AND w.balance >= i.price_coins AND (i.stackable = 1 OR NOT EXISTS (SELECT 1 FROM pair_inventory owned WHERE owned.pair_id = pm.pair_id AND owned.item_id = i.id))"
+    ).bind(body.idempotencyKey, user.id, user.id, body.itemCode),
+    env.DB.prepare(
+      "UPDATE wallets SET balance = balance - (SELECT price_coins FROM shop_purchases WHERE idempotency_key = ?), updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM shop_purchases WHERE idempotency_key = ?) AND changes() = 1 AND balance >= (SELECT price_coins FROM shop_purchases WHERE idempotency_key = ?)"
+    ).bind(body.idempotencyKey, body.idempotencyKey, body.idempotencyKey),
+    env.DB.prepare(
+      "INSERT INTO pair_inventory (pair_id, item_id, quantity) SELECT pair_id, item_id, 1 FROM shop_purchases WHERE idempotency_key = ? AND changes() = 1 ON CONFLICT(pair_id, item_id) DO UPDATE SET quantity = pair_inventory.quantity + 1"
+    ).bind(body.idempotencyKey),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, sp.pair_id, sp.actor_user_id, -sp.price_coins, 'shop_purchase:' || i.code, 'shop:' || sp.idempotency_key FROM shop_purchases sp JOIN items i ON i.id = sp.item_id WHERE sp.idempotency_key = ? AND sp.price_coins > 0 AND changes() = 1"
+    ).bind(crypto.randomUUID(), body.idempotencyKey)
+  ]);
+  if ((results[0] as D1Change)?.meta?.changes !== 1) return json({ error: "Item unavailable, already owned, or insufficient coins" }, 409);
+
+  const result = await env.DB.prepare(
+    "SELECT i.code, i.name, i.category, i.slot, sp.price_coins, pi.quantity, w.balance FROM shop_purchases sp JOIN items i ON i.id = sp.item_id JOIN pair_inventory pi ON pi.pair_id = sp.pair_id AND pi.item_id = sp.item_id JOIN wallets w ON w.pair_id = sp.pair_id WHERE sp.idempotency_key = ?"
+  ).bind(body.idempotencyKey).first<Record<string, unknown>>();
+  return json({ purchase: result }, 201);
+}
+
+async function handleWardrobe(env: Env, session: Session): Promise<Response> {
+  const pair = await env.DB.prepare(
+    "SELECT p.id FROM users u JOIN pair_members pm ON pm.user_id = u.id JOIN pairs p ON p.id = pm.pair_id WHERE u.telegram_id = ? AND p.status = 'active'"
+  ).bind(session.telegramId).first<{ id: string }>();
+  if (!pair) return json({ error: "An active pair is required" }, 409);
+  const inventory = await env.DB.prepare(
+    "SELECT i.id, i.code, i.name, i.description, i.category, i.slot, i.rarity, i.asset_key, pi.quantity, CASE WHEN e.item_id IS NULL THEN 0 ELSE 1 END AS equipped FROM pair_inventory pi JOIN items i ON i.id = pi.item_id LEFT JOIN pet_equipment e ON e.pair_id = pi.pair_id AND e.item_id = pi.item_id WHERE pi.pair_id = ? ORDER BY i.category, i.name"
+  ).bind(pair.id).all();
+  const equipment = await env.DB.prepare(
+    "SELECT e.slot, i.code, i.name, i.asset_key FROM pet_equipment e JOIN items i ON i.id = e.item_id WHERE e.pair_id = ? ORDER BY e.slot"
+  ).bind(pair.id).all();
+  return json({ inventory: inventory.results, equipment: equipment.results });
+}
+
+async function handleEquip(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { itemCode?: unknown };
+  try { body = await request.json() as { itemCode?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.itemCode !== "string" || !/^[a-z0-9_-]{2,64}$/.test(body.itemCode)) return json({ error: "Invalid item code" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const result = await env.DB.prepare(
+    "INSERT INTO pet_equipment (pair_id, slot, item_id) SELECT pi.pair_id, i.slot, i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id JOIN pair_members pm ON pm.pair_id = pi.pair_id WHERE pm.user_id = ? AND i.code = ? AND i.active = 1 AND i.category IN ('clothing', 'accessory') AND i.slot IS NOT NULL AND pi.quantity > 0 ON CONFLICT(pair_id, slot) DO UPDATE SET item_id = excluded.item_id, equipped_at = CURRENT_TIMESTAMP"
+  ).bind(user.id, body.itemCode).run();
+  if (result.meta.changes !== 1) return json({ error: "Item is not owned or cannot be equipped" }, 409);
+  return handleWardrobe(env, session);
+}
+
+async function handleUnequip(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { slot?: unknown };
+  try { body = await request.json() as { slot?: unknown }; } catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.slot !== "string" || !["head", "body", "face", "back", "feet"].includes(body.slot)) return json({ error: "Invalid equipment slot" }, 400);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const result = await env.DB.prepare(
+    "DELETE FROM pet_equipment WHERE pair_id = (SELECT pm.pair_id FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active') AND slot = ?"
+  ).bind(user.id, body.slot).run();
+  return json({ removed: result.meta.changes === 1 });
+}
+
 async function handleRotateInvite(env: Env, session: Session): Promise<Response> {
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
@@ -286,7 +372,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete") {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip") {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -297,6 +383,11 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/pet/care") return handlePetCare(request, env, session);
       if (request.method === "GET" && url.pathname === "/api/quests") return handleListQuests(env, session);
       if (request.method === "POST" && url.pathname === "/api/quests/complete") return handleCompleteQuest(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/shop") return handleShopCatalog(env, session);
+      if (request.method === "POST" && url.pathname === "/api/shop/purchase") return handlePurchase(request, env, session);
+      if (request.method === "GET" && url.pathname === "/api/wardrobe") return handleWardrobe(env, session);
+      if (request.method === "POST" && url.pathname === "/api/wardrobe/equip") return handleEquip(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/wardrobe/unequip") return handleUnequip(request, env, session);
     }
     return json({ error: "Not found" }, 404);
   }
