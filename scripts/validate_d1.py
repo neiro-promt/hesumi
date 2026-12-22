@@ -16,7 +16,7 @@ def check(condition: bool, message: str) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 5, f"Expected 5 migrations, found {len(migrations)}")
+    check(len(migrations) == 6, f"Expected 6 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -129,6 +129,55 @@ def complete_daily_quest(db: sqlite3.Connection, pair_id: str, actor_id: int, co
     return inserted
 
 
+
+def purchase_item(db: sqlite3.Connection, pair_id: str, actor_id: int, code: str, key: str) -> int:
+    db.execute(
+        """INSERT OR IGNORE INTO shop_purchases (idempotency_key, pair_id, actor_user_id, item_id, price_coins)
+        SELECT ?, pm.pair_id, ?, i.id, i.price_coins FROM items i
+        JOIN pair_members pm ON pm.user_id = ? JOIN pairs p ON p.id = pm.pair_id
+        JOIN wallets w ON w.pair_id = p.id
+        WHERE i.code = ? AND i.active = 1 AND p.status = 'active' AND w.balance >= i.price_coins
+        AND (i.stackable = 1 OR NOT EXISTS (SELECT 1 FROM pair_inventory owned
+          WHERE owned.pair_id = pm.pair_id AND owned.item_id = i.id))""",
+        (key, actor_id, actor_id, code),
+    )
+    inserted = db.execute("SELECT changes()").fetchone()[0]
+    db.execute(
+        """UPDATE wallets SET balance = balance - (SELECT price_coins FROM shop_purchases WHERE idempotency_key = ?),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE pair_id = (SELECT pair_id FROM shop_purchases WHERE idempotency_key = ?) AND changes() = 1
+          AND balance >= (SELECT price_coins FROM shop_purchases WHERE idempotency_key = ?)""",
+        (key, key, key),
+    )
+    db.execute(
+        """INSERT INTO pair_inventory (pair_id, item_id, quantity)
+        SELECT pair_id, item_id, 1 FROM shop_purchases WHERE idempotency_key = ? AND changes() = 1
+        ON CONFLICT(pair_id, item_id) DO UPDATE SET quantity = pair_inventory.quantity + 1""",
+        (key,),
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key)
+        SELECT ?, sp.pair_id, sp.actor_user_id, -sp.price_coins, 'shop_purchase:' || i.code,
+          'shop:' || sp.idempotency_key FROM shop_purchases sp JOIN items i ON i.id = sp.item_id
+        WHERE sp.idempotency_key = ? AND sp.price_coins > 0 AND changes() = 1""",
+        (str(uuid.uuid4()), key),
+    )
+    return inserted
+
+
+def equip_item(db: sqlite3.Connection, actor_id: int, code: str) -> int:
+    db.execute(
+        """INSERT INTO pet_equipment (pair_id, slot, item_id)
+        SELECT pi.pair_id, i.slot, i.id FROM items i JOIN pair_inventory pi ON pi.item_id = i.id
+        JOIN pair_members pm ON pm.pair_id = pi.pair_id JOIN pairs p ON p.id = pi.pair_id
+        WHERE pm.user_id = ? AND p.status = 'active' AND i.code = ? AND i.active = 1
+          AND i.category IN ('clothing', 'accessory') AND i.slot IS NOT NULL AND pi.quantity > 0
+        ON CONFLICT(pair_id, slot) DO UPDATE SET item_id = excluded.item_id, equipped_at = CURRENT_TIMESTAMP""",
+        (actor_id, code),
+    )
+    return db.execute("SELECT changes()").fetchone()[0]
+
+
 def main() -> None:
     db = sqlite3.connect(":memory:")
     apply_migrations(db)
@@ -168,7 +217,29 @@ def main() -> None:
     check(db.execute("SELECT COUNT(*) FROM pair_members WHERE user_id = 1").fetchone()[0] == 1, "Pair membership must remain isolated")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid")
 
-    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, and membership isolation.")
+    db.executemany(
+        "INSERT INTO items (id, code, name, category, slot, price_coins, stackable) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("item-hat", "straw-hat", "Straw Hat", "accessory", "head", 2, 0),
+            ("item-cookie", "berry-cookie", "Berry Cookie", "consumable", None, 1, 1),
+            ("item-lamp", "moon-lamp", "Moon Lamp", "furniture", None, 5, 0),
+        ],
+    )
+    purchase_key = str(uuid.uuid4())
+    check(purchase_item(db, pair_id, 1, "straw-hat", purchase_key) == 1, "First shop purchase should succeed")
+    check(purchase_item(db, pair_id, 1, "straw-hat", purchase_key) == 0, "Purchase retry must be idempotent")
+    check(purchase_item(db, pair_id, 2, "straw-hat", str(uuid.uuid4())) == 0, "A non-stackable item must not be purchased twice")
+    check(equip_item(db, 2, "straw-hat") == 1, "Owned wearable item should equip")
+    check(db.execute("SELECT slot, item_id FROM pet_equipment WHERE pair_id = ?", (pair_id,)).fetchone() == ("head", "item-hat"), "Equipment slot should contain the owned hat")
+
+    check(purchase_item(db, pair_id, 2, "berry-cookie", str(uuid.uuid4())) == 1, "First stackable purchase should succeed")
+    check(purchase_item(db, pair_id, 1, "berry-cookie", str(uuid.uuid4())) == 1, "Second stackable purchase should succeed")
+    check(db.execute("SELECT quantity FROM pair_inventory WHERE pair_id = ? AND item_id = 'item-cookie'", (pair_id,)).fetchone()[0] == 2, "Stackable items should increment quantity")
+    check(purchase_item(db, pair_id, 1, "moon-lamp", str(uuid.uuid4())) == 0, "Insufficient balance must block a purchase")
+    check(db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 0, "Wallet must never become negative")
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after inventory operations")
+
+    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, shop purchases, equipment, and membership isolation.")
 
 
 if __name__ == "__main__":
