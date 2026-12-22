@@ -129,7 +129,7 @@ async function handleAcceptInvite(request: Request, env: Env, session: Session):
   const inviteHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.inviteCode.toLowerCase())));
   const results = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO pair_members (pair_id, user_id, role) SELECT p.id, ?, 'partner' FROM pairs p WHERE p.invite_code_hash = ? AND p.status = 'pending' AND p.invite_expires_at > CURRENT_TIMESTAMP AND (SELECT COUNT(*) FROM pair_members pm WHERE pm.pair_id = p.id) = 1 AND NOT EXISTS (SELECT 1 FROM pair_members mine WHERE mine.user_id = ?)"
+      "INSERT OR IGNORE INTO pair_members (pair_id, user_id, role) SELECT p.id, ?, 'partner' FROM pairs p WHERE p.invite_code_hash = ? AND p.status = 'pending' AND p.invite_expires_at > CURRENT_TIMESTAMP AND (SELECT COUNT(*) FROM pair_members pm WHERE pm.pair_id = p.id) = 1 AND NOT EXISTS (SELECT 1 FROM pair_members mine WHERE mine.user_id = ?)"
     ).bind(user.id, inviteHash, user.id),
     env.DB.prepare(
       "UPDATE pairs SET status = 'active', activated_at = CURRENT_TIMESTAMP, invite_code_hash = NULL WHERE id = (SELECT pair_id FROM pair_members WHERE user_id = ?) AND status = 'pending' AND (SELECT COUNT(*) FROM pair_members WHERE pair_id = pairs.id) = 2"
@@ -156,13 +156,13 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
   const action = body.action as "feed" | "play" | "rest";
   const results = await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO pet_actions (idempotency_key, pair_id, actor_user_id, action) SELECT ?, p.id, ?, ? FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND NOT EXISTS (SELECT 1 FROM pet_actions recent WHERE recent.pair_id = p.id AND recent.action = ? AND recent.created_at > datetime('now', '-30 seconds')) AND (SELECT COUNT(*) FROM pet_actions daily WHERE daily.pair_id = p.id AND daily.created_at >= datetime('now', 'start of day')) < 20"
+      "INSERT OR IGNORE INTO pet_actions (idempotency_key, pair_id, actor_user_id, action) SELECT ?, p.id, ?, ? FROM pair_members pm JOIN pairs p ON p.id = pm.pair_id WHERE pm.user_id = ? AND p.status = 'active' AND NOT EXISTS (SELECT 1 FROM pet_actions recent WHERE recent.pair_id = p.id AND recent.action = ? AND recent.created_at > datetime('now', '-30 seconds')) AND (SELECT COUNT(*) FROM pet_actions daily WHERE daily.pair_id = p.id AND daily.created_at >= datetime('now', 'start of day')) < 20"
     ).bind(body.idempotencyKey, user.id, action, user.id, action),
     env.DB.prepare(
       "UPDATE pets SET hunger = MIN(100, MAX(0, hunger + CASE ? WHEN 'feed' THEN 20 WHEN 'rest' THEN -5 ELSE 0 END)), happiness = MIN(100, MAX(0, happiness + CASE ? WHEN 'play' THEN 20 WHEN 'feed' THEN 2 ELSE 0 END)), energy = MIN(100, MAX(0, energy + CASE ? WHEN 'rest' THEN 25 WHEN 'play' THEN -10 ELSE 0 END)), xp = xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END, level = MAX(level, CAST((xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END) / 100 AS INTEGER) + 1), updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
     ).bind(action, action, action, action, action, body.idempotencyKey),
     env.DB.prepare(
-      "INSERT INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, pair_id, actor_user_id, 1, 'pet_action:' || action, 'pet-action:' || idempotency_key FROM pet_actions WHERE idempotency_key = ?"
+      "INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key) SELECT ?, pair_id, actor_user_id, 1, 'pet_action:' || action, 'pet-action:' || idempotency_key FROM pet_actions WHERE idempotency_key = ?"
     ).bind(crypto.randomUUID(), body.idempotencyKey),
     env.DB.prepare(
       "UPDATE wallets SET balance = balance + 1, updated_at = CURRENT_TIMESTAMP WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
@@ -188,9 +188,10 @@ async function handleRotateInvite(env: Env, session: Session): Promise<Response>
 
   const inviteCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const inviteHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(inviteCode)));
-  await env.DB.prepare(
+  const updated = await env.DB.prepare(
     "UPDATE pairs SET invite_code_hash = ?, invite_expires_at = datetime('now', '+7 days') WHERE id = ? AND status = 'pending'"
   ).bind(inviteHash, pair.id).run();
+  if (updated.meta.changes !== 1) return json({ error: "Pair invitation is no longer pending" }, 409);
   return json({ pairId: pair.id, inviteCode, inviteExpiresInDays: 7 });
 }
 
