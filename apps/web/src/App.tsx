@@ -16,6 +16,7 @@ type Pair = {
   coins?: number;
 };
 type Member = { first_name: string; username: string | null; role: string };
+type Quest = { id: string; code: string; title: string; description: string; reward_xp: number; reward_coins: number; completed: number; ready: number };
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "";
 
@@ -26,6 +27,7 @@ export default function App() {
   const [firstName, setFirstName] = useState("");
   const [pair, setPair] = useState<Pair | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
+  const [quests, setQuests] = useState<Quest[]>([]);
   const [inviteCode, setInviteCode] = useState("");
   const [inviteInput, setInviteInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,6 +47,16 @@ export default function App() {
       });
   }, []);
 
+  const loadQuests = async (sessionToken: string) => {
+    const response = await fetch(`${apiBase}/api/quests`, { headers: { authorization: `Bearer ${sessionToken}` } });
+    if (!response.ok) {
+      setQuests([]);
+      return;
+    }
+    const data = await response.json() as { quests: Quest[] };
+    setQuests(data.quests);
+  };
+
   const loadPair = async (sessionToken: string) => {
     const response = await fetch(`${apiBase}/api/pairs/me`, {
       headers: { authorization: `Bearer ${sessionToken}` }
@@ -53,6 +65,8 @@ export default function App() {
     const data = await response.json() as { pair: Pair | null; members?: Member[] };
     setPair(data.pair);
     setMembers(data.members ?? []);
+    if (data.pair?.status === "active") await loadQuests(sessionToken);
+    else setQuests([]);
   };
 
   const startAuth = async () => {
@@ -149,9 +163,33 @@ export default function App() {
       const data = await response.json() as { pet?: Record<string, unknown>; error?: string };
       if (!response.ok || !data.pet) throw new Error(data.error ?? "Could not care for your companion");
       setPair((current) => current ? { ...current, ...data.pet } as Pair : current);
+      await loadQuests(token);
       setMessage(action === "feed" ? "Mochi enjoyed a little snack. +1 coin, +3 XP." : action === "play" ? "A little playtime! Mochi is happier. +1 coin, +4 XP." : "Mochi is resting peacefully. +1 coin, +2 XP.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not complete that action.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+
+  const completeQuest = async (code: string) => {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const response = await fetch(apiBase + "/api/quests/complete", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const data = await response.json() as { state?: Record<string, unknown>; error?: string; rewards?: { xp: number; coins: number } };
+      if (!response.ok || !data.state) throw new Error(data.error ?? "Could not claim quest");
+      setPair((current) => current ? { ...current, ...data.state } as Pair : current);
+      await loadQuests(token);
+      setMessage("Quest complete! +" + data.rewards?.xp + " XP and +" + data.rewards?.coins + " coins.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not claim quest.");
+      await loadQuests(token);
     } finally {
       setBusy(false);
     }
@@ -217,6 +255,15 @@ export default function App() {
               <button onClick={() => careForPet("feed")} disabled={busy}>FEED <span>♡</span></button>
               <button onClick={() => careForPet("play")} disabled={busy}>PLAY <span>✦</span></button>
               <button onClick={() => careForPet("rest")} disabled={busy}>REST <span>☾</span></button>
+            </div>
+            <div className="quest-section">
+              <div className="quest-heading"><span>DAILY QUESTS</span><small>UTC RESET</small></div>
+              {quests.map((quest) => (
+                <div className="quest-row" key={quest.code}>
+                  <div className="quest-copy"><strong>{quest.title}</strong><small>{quest.description}</small><em>+{quest.reward_xp} XP · +{quest.reward_coins} COINS</em></div>
+                  <button onClick={() => completeQuest(quest.code)} disabled={busy || Boolean(quest.completed) || !quest.ready}>{quest.completed ? "DONE" : quest.ready ? "CLAIM" : "WAIT"}</button>
+                </div>
+              ))}
             </div>
             <p className="panel-copy">Small acts of care help your companion grow. Each action has a cooldown and daily limit.</p>
           </div>
