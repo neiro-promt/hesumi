@@ -22,4 +22,5 @@ jobs:
         run: |
           npm audit --json > npm-audit.json || true
           node -e "const audit = require('./npm-audit.json'); console.log('Dependency vulnerabilities:', JSON.stringify(audit.metadata?.vulnerabilities ?? {})); for (const [name, item] of Object.entries(audit.vulnerabilities ?? {})) console.log(JSON.stringify({ name, severity: item.severity, range: item.range, via: item.via, fixAvailable: item.fixAvailable }));"
+          npm audit --audit-level=high
       - run: npm run check
