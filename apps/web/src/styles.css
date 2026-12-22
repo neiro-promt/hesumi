@@ -34,3 +34,15 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .member{display:flex;align-items:center;gap:9px;color:#f5e5db;font-size:13px}
 .member-dot{color:#e8bc88}
 .member small{margin-left:auto;color:#9e91a9;font:8px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1px}
+
+.pet-stats{display:grid;gap:11px;margin:17px 0 14px}
+.pet-stats>div{display:grid;grid-template-columns:1fr auto;gap:5px 10px;align-items:center}
+.pet-stats span{color:#b4a8bd;font:8px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1px}
+.pet-stats strong{color:#f3d9c5;font:10px ui-monospace,SFMono-Regular,Consolas,monospace}
+.pet-stats i{grid-column:1/-1;height:5px;border-radius:10px;background:#171522;overflow:hidden}
+.pet-stats i b{display:block;height:100%;border-radius:10px;background:#d5a77e}
+.coin-line{margin:8px 0 14px;color:#f0c58f;font:10px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.8px}
+.coin-line span{color:#82758e;margin:0 6px}
+.care-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
+.care-actions button{height:48px;border:1px solid #66536b;border-radius:11px;background:#3a3047;color:#f8dfcf;font:10px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.7px;cursor:pointer}
+.care-actions button span{display:block;margin-top:3px;color:#e8bc88;font-size:13px}
