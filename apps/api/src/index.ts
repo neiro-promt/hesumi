@@ -8,7 +8,8 @@ const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
 async function hmac(keyBytes: Uint8Array, value: string): Promise<ArrayBuffer> {
-  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const keyBuffer = new Uint8Array(keyBytes).buffer;
+  const key = await crypto.subtle.importKey("raw", keyBuffer, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
 }
 
@@ -31,7 +32,9 @@ export async function verifyTelegramInitData(initData: string, botToken: string,
   if (authDate > nowSeconds + 30 || nowSeconds - authDate > 300) throw new Error("Expired initData");
 
   params.delete("hash");
-  const dataCheckString = [...params.entries()]
+  const entries: [string, string][] = [];
+  params.forEach((value, key) => entries.push([key, value]));
+  const dataCheckString = entries
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
