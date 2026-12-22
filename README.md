@@ -86,7 +86,7 @@ Current migrations:
 - `0003_pet_actions.sql`: idempotent pet-care activity log.
 - `0004_daily_quests.sql`: daily care quests and reward prerequisites.
 - `0005_evolution_stages.sql`: configurable evolution-stage thresholds.
-- `0006_inventory_shop.sql`: item catalog, shared inventory, purchases and equipment.
+- `0006_inventory_shop.sql`: item catalog, shared inventory, purchases, equipment and room layout/theme.
 
 ## API overview
 
@@ -136,6 +136,7 @@ npm run test
 npm run build
 # or all three:
 npm run check
+python3 scripts/validate_d1.py
 ```
 
 GitHub Actions runs the same check suite on pushes and pull requests.
