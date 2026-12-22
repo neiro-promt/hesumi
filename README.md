@@ -15,6 +15,7 @@ Hesumi is a Telegram Mini App social RPG about two people raising one shared com
 - Shared item catalog, coin purchases, inventory, pet equipment and room placement/theme storage.
 - Pair-to-pair friend codes, incoming/outgoing requests and accepted friendships.
 - Automatic pair achievements with one-time XP/coin rewards and a friends-only leaderboard.
+- Server-side admin endpoints for item catalogs, progression rules, quest/achievement tuning, account moderation and audit history.
 - GitHub Actions typecheck, unit tests and production build.
 
 This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
@@ -69,6 +70,7 @@ Worker secrets (never expose them to the browser):
 
 - `BOT_TOKEN`: Telegram bot token from BotFather.
 - `SESSION_SECRET`: long random secret used to sign API sessions.
+- `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call admin routes. Keep this as a server-side secret; never expose it to Vite or the browser.
 
 The browser receives only the short-lived signed session token after Telegram initData is verified. Do not put bot tokens or session secrets in `VITE_*` variables.
 
@@ -91,6 +93,7 @@ Current migrations:
 - `0006_inventory_shop.sql`: item catalog, shared inventory, purchases, equipment and room layout/theme.
 - `0007_pair_social.sql`: hashed friend codes and pair-to-pair friendship requests.
 - `0008_achievements.sql`: achievement criteria, pair unlocks and milestone rewards.
+- `0009_admin_moderation.sql`: account suspension fields and admin audit log.
 
 ## API overview
 
@@ -122,10 +125,18 @@ All pair and pet routes require `Authorization: Bearer <session>`.
 | POST | `/api/social/respond` | Accept or reject an incoming request |
 | GET | `/api/achievements` | Read achievement progress and unlocked rewards |
 | GET | `/api/leaderboard` | Rank the current pair and accepted friends |
+| GET | `/api/admin/overview` | Admin-only service statistics |
+| GET | `/api/admin/config` | Admin-only evolution, quest and achievement settings |
+| GET/POST | `/api/admin/items` | Read or save catalog items |
+| POST | `/api/admin/evolution-stage` | Change a species evolution threshold |
+| POST | `/api/admin/quest` | Tune quest text, rewards and availability |
+| POST | `/api/admin/achievement` | Tune achievement thresholds and rewards |
+| POST | `/api/admin/users/ban` | Suspend or restore a user account |
+| GET | `/api/admin/audit` | Read recent admin audit events |
 
 Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
 
-Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation. Pair friend codes are random, stored as hashes, and invalidated when rotated; friendship requests are unique per unordered pair. Achievements unlock from server-measured care, quests, friendships and pet levels, and their rewards are granted once. The leaderboard is limited to the current pair and accepted friends.
+Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation. Pair friend codes are random, stored as hashes, and invalidated when rotated; friendship requests are unique per unordered pair. Achievements unlock from server-measured care, quests, friendships and pet levels, and their rewards are granted once. The leaderboard is limited to the current pair and accepted friends. Admin endpoints are disabled unless `ADMIN_TELEGRAM_IDS` is configured, compare against verified Telegram identities, and write audit records. Suspended accounts are denied access to protected APIs.
 
 ## Security notes
 
