@@ -208,7 +208,7 @@ export default function App() {
             <div className="member-list">{members.map((member) => <div className="member" key={member.role}><span className="member-dot">✦</span><span>{member.first_name}</span><small>{member.role === "owner" ? "CREATOR" : "PARTNER"}</small></div>)}</div>
 
             <div className="pet-stats">
-              <div><span>HUNGER</span><strong>{pair.hunger ?? 80}%</strong><i><b style={{ width: (pair.hunger ?? 80) + "%" }} /></i></div>
+              <div><span>HUNGER</span><strong>{pair.hunger ?? 20}%</strong><i><b style={{ width: (pair.hunger ?? 80) + "%" }} /></i></div>
               <div><span>HAPPINESS</span><strong>{pair.happiness ?? 80}%</strong><i><b style={{ width: (pair.happiness ?? 80) + "%" }} /></i></div>
               <div><span>ENERGY</span><strong>{pair.energy ?? 80}%</strong><i><b style={{ width: (pair.energy ?? 80) + "%" }} /></i></div>
             </div>
