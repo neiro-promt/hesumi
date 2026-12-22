@@ -173,7 +173,7 @@ async function handlePetCare(request: Request, env: Env, session: Session): Prom
   }
 
   const state = await env.DB.prepare(
-    "SELECT pet.name, pet.stage, pet.level, pet.xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
+    "SELECT pet.name AS pet_name, pet.stage AS pet_stage, pet.level AS pet_level, pet.xp AS pet_xp, pet.hunger, pet.happiness, pet.energy, w.balance AS coins FROM pets pet JOIN wallets w ON w.pair_id = pet.pair_id WHERE pet.pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?)"
   ).bind(body.idempotencyKey).first<Record<string, unknown>>();
   return json({ pet: state, action });
 }
