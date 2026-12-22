@@ -197,8 +197,8 @@ async function handleListQuests(env: Env, session: Session): Promise<Response> {
   if (!pair) return json({ error: "An active pair is required" }, 409);
 
   const quests = await env.DB.prepare(
-    "SELECT q.id, q.code, q.title, q.description, q.reward_xp, q.reward_coins, CASE WHEN qc.id IS NULL THEN 0 ELSE 1 END AS completed FROM quests q LEFT JOIN quest_completions qc ON qc.quest_id = q.id AND qc.pair_id = ? AND qc.idempotency_key = ('quest:' || ? || ':' || q.code || ':' || date('now')) WHERE q.active = 1 ORDER BY q.code"
-  ).bind(pair.id, pair.id).all();
+    "SELECT q.id, q.code, q.title, q.description, q.reward_xp, q.reward_coins, CASE WHEN qc.id IS NULL THEN 0 ELSE 1 END AS completed, CASE WHEN q.required_action IS NULL OR EXISTS (SELECT 1 FROM pet_actions pa WHERE pa.pair_id = ? AND pa.action = q.required_action AND pa.created_at >= datetime('now', 'start of day')) THEN 1 ELSE 0 END AS ready FROM quests q LEFT JOIN quest_completions qc ON qc.quest_id = q.id AND qc.pair_id = ? AND qc.idempotency_key = ('quest:' || ? || ':' || q.code || ':' || date('now')) WHERE q.active = 1 ORDER BY q.code"
+  ).bind(pair.id, pair.id, pair.id).all();
   return json({ quests: quests.results });
 }
 
