@@ -10,6 +10,7 @@ Hesumi is a Telegram Mini App social RPG about two people raising one shared com
 - Cloudflare Worker API and D1 schema.
 - Pair creation, one-time invitation codes, invitation renewal and acceptance.
 - Shared pet care actions (feed, play, rest), XP, coins and server-side cooldown/daily limits.
+- Daily pair quests with action prerequisites and idempotent shared rewards.
 - GitHub Actions typecheck, unit tests and production build.
 
 This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
@@ -81,6 +82,7 @@ Current migrations:
 - `0001_initial.sql`: users, pairs, pair members, pets, wallets, ledger and quests.
 - `0002_pair_invite_expiry.sql`: seven-day invitation expiry.
 - `0003_pet_actions.sql`: idempotent pet-care activity log.
+- `0004_daily_quests.sql`: daily care quests and reward prerequisites.
 
 ## API overview
 
@@ -95,10 +97,12 @@ All pair and pet routes require `Authorization: Bearer <session>`.
 | POST | `/api/pairs/accept` | Accept an invitation |
 | GET | `/api/pairs/me` | Read the current pair, members, pet and wallet |
 | POST | `/api/pet/care` | Feed, play with or rest the shared pet |
+| GET | `/api/quests` | List daily pair quests and readiness |
+| POST | `/api/quests/complete` | Claim a daily quest reward once per pair and UTC day |
 
 Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
 
-Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server.
+Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day.
 
 ## Security notes
 

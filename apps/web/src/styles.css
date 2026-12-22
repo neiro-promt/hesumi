@@ -48,3 +48,14 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .care-actions button span{display:block;margin-top:3px;color:#e8bc88;font-size:13px}
 
 .pet-scene-loading{height:205px;display:grid;place-items:center;color:#a99bb2;font:9px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1.2px}
+
+.quest-section{margin:17px 0 14px;padding-top:14px;border-top:1px solid #50445a}
+.quest-heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;color:#e8c5a9;font:9px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:1.1px}
+.quest-heading small{color:#8e829b;font-size:8px}
+.quest-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #433a4d}
+.quest-copy{display:grid;gap:3px;min-width:0}
+.quest-copy strong{color:#f4e3d8;font-size:11px;font-weight:600}
+.quest-copy small{color:#a99fb2;font-size:10px;line-height:1.4}
+.quest-copy em{color:#d8b27f;font:8px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.4px;font-style:normal}
+.quest-row button{flex:0 0 58px;height:31px;border:1px solid #8a6e79;border-radius:8px;background:#443447;color:#f5d9c4;font:8px ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.6px;cursor:pointer}
+.quest-row button:disabled{opacity:.42;cursor:default}
