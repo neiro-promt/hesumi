@@ -39,6 +39,10 @@ export async function verifyTelegramInitData(initData: string, botToken: string,
   const params = new URLSearchParams(initData);
   const suppliedHash = params.get("hash");
   const authDate = Number(params.get("auth_date"));
+  const keys = new Set<string>();
+  let duplicateKey = false;
+  params.forEach((_value, key) => { if (keys.has(key)) duplicateKey = true; keys.add(key); });
+  if (duplicateKey) throw new Error("Duplicate initData field");
   if (!suppliedHash || !Number.isInteger(authDate)) throw new Error("Invalid initData");
   if (authDate > nowSeconds + 30 || nowSeconds - authDate > 300) throw new Error("Expired initData");
 
@@ -111,12 +115,17 @@ async function handleCreatePair(env: Env, session: Session): Promise<Response> {
   const pairId = crypto.randomUUID();
   const inviteCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const inviteHash = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(inviteCode)));
-  const batch = await env.DB.batch([
+  let batch: D1Result[];
+  try {
+    batch = await env.DB.batch([
     env.DB.prepare("INSERT INTO pairs (id, invite_code_hash, invite_expires_at) VALUES (?, ?, datetime('now', '+7 days'))").bind(pairId, inviteHash),
     env.DB.prepare("INSERT INTO pair_members (pair_id, user_id, role) VALUES (?, ?, 'owner')").bind(pairId, user.id),
     env.DB.prepare("INSERT INTO pets (id, pair_id, name, species, stage) VALUES (?, ?, 'Mochi', 'sproutling', 'egg')").bind(crypto.randomUUID(), pairId),
     env.DB.prepare("INSERT INTO wallets (pair_id, balance) VALUES (?, 0)").bind(pairId)
-  ]);
+    ]);
+  } catch {
+    return json({ error: "You already belong to a pair or the pair could not be created" }, 409);
+  }
   if (batch.length !== 4) return json({ error: "Could not create pair" }, 500);
   return json({ pair: { id: pairId, status: "pending" }, inviteCode, inviteExpiresInDays: 7 }, 201);
 }
@@ -213,11 +222,11 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/api/health") return json({ service: "hesumi-api", status: "ok" });
     if (request.method === "POST" && url.pathname === "/api/auth/telegram") {
-      if (!env.BOT_TOKEN || !env.SESSION_SECRET) return json({ error: "Authentication is not configured" }, 503);
+      if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
     if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care") {
-      if (!env.SESSION_SECRET) return json({ error: "Authentication is not configured" }, 503);
+      if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
