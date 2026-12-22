@@ -105,6 +105,8 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
 async function handleCreatePair(env: Env, session: Session): Promise<Response> {
   const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?").bind(session.telegramId).first<{ id: number }>();
   if (!user) return json({ error: "User not found" }, 404);
+  const existing = await env.DB.prepare("SELECT pair_id FROM pair_members WHERE user_id = ?").bind(user.id).first<{ pair_id: string }>();
+  if (existing) return json({ error: "You already belong to a pair" }, 409);
 
   const pairId = crypto.randomUUID();
   const inviteCode = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -214,7 +216,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET) return json({ error: "Authentication is not configured" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname.startsWith("/api/pairs/")) {
+    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care") {
       if (!env.SESSION_SECRET) return json({ error: "Authentication is not configured" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
