@@ -72,7 +72,7 @@ Worker secrets (never expose them to the browser):
 - `SESSION_SECRET`: long random secret used to sign API sessions.
 - `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call admin routes. Keep this as a server-side secret; never expose it to Vite or the browser.
 
-The browser receives only the short-lived signed session token after Telegram initData is verified. Do not put bot tokens or session secrets in `VITE_*` variables.
+The browser receives only the signed 24-hour session token after Telegram initData is verified. The Mini App keeps it in tab-scoped `sessionStorage` so reloads do not require a new Telegram handshake; it is cleared when the session is invalid. Do not put bot tokens or session secrets in `VITE_*` variables.
 
 ## Database migrations
 
