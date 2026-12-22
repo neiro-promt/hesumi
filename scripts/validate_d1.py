@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def apply_migrations(db: sqlite3.Connection) -> None:
+    db.execute("PRAGMA foreign_keys = ON")
+    migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
+    check(len(migrations) == 5, f"Expected 5 migrations, found {len(migrations)}")
+    for migration in migrations:
+        db.executescript(migration.read_text(encoding="utf-8"))
+    violations = db.execute("PRAGMA foreign_key_check").fetchall()
+    check(not violations, f"Foreign key violations: {violations}")
+
+
+def create_pair(db: sqlite3.Connection, pair_id: str, owner_id: int, pet_id: str, invite_hash: str) -> None:
+    db.execute(
+        "INSERT INTO pairs (id, invite_code_hash, invite_expires_at) VALUES (?, ?, datetime('now', '+7 days'))",
+        (pair_id, invite_hash),
+    )
+    db.execute("INSERT INTO pair_members (pair_id, user_id, role) VALUES (?, ?, 'owner')", (pair_id, owner_id))
+    db.execute(
+        "INSERT INTO pets (id, pair_id, name, species, stage) VALUES (?, ?, 'Mochi', 'sproutling', 'egg')",
+        (pet_id, pair_id),
+    )
+    db.execute("INSERT INTO wallets (pair_id, balance) VALUES (?, 0)", (pair_id,))
+
+
+def accept_invite(db: sqlite3.Connection, pair_id: str, user_id: int, invite_hash: str) -> int:
+    db.execute(
+        """INSERT OR IGNORE INTO pair_members (pair_id, user_id, role)
+        SELECT p.id, ?, 'partner' FROM pairs p
+        WHERE p.id = ? AND p.invite_code_hash = ? AND p.status = 'pending'
+        AND p.invite_expires_at > CURRENT_TIMESTAMP
+        AND (SELECT COUNT(*) FROM pair_members pm WHERE pm.pair_id = p.id) = 1
+        AND NOT EXISTS (SELECT 1 FROM pair_members mine WHERE mine.user_id = ?)""",
+        (user_id, pair_id, invite_hash, user_id),
+    )
+    return db.execute("SELECT changes()").fetchone()[0]
+
+
+def care(db: sqlite3.Connection, pair_id: str, actor_id: int, action: str, key: str) -> int:
+    db.execute(
+        """INSERT OR IGNORE INTO pet_actions (idempotency_key, pair_id, actor_user_id, action)
+        SELECT ?, p.id, ?, ? FROM pairs p
+        WHERE p.id = ? AND p.status = 'active'
+        AND NOT EXISTS (SELECT 1 FROM pet_actions recent WHERE recent.pair_id = p.id
+          AND recent.action = ? AND recent.created_at > datetime('now', '-30 seconds'))
+        AND (SELECT COUNT(*) FROM pet_actions daily WHERE daily.pair_id = p.id
+          AND daily.created_at >= datetime('now', 'start of day')) < 20""",
+        (key, actor_id, action, pair_id, action),
+    )
+    inserted = db.execute("SELECT changes()").fetchone()[0]
+    db.execute(
+        """UPDATE pets SET
+          hunger = MIN(100, MAX(0, hunger + CASE ? WHEN 'feed' THEN -20 WHEN 'rest' THEN 5 WHEN 'play' THEN 10 ELSE 0 END)),
+          happiness = MIN(100, MAX(0, happiness + CASE ? WHEN 'play' THEN 20 WHEN 'feed' THEN 2 ELSE 0 END)),
+          energy = MIN(100, MAX(0, energy + CASE ? WHEN 'rest' THEN 25 WHEN 'play' THEN -10 ELSE 0 END)),
+          xp = xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END,
+          level = MAX(level, CAST((xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END) / 100 AS INTEGER) + 1),
+          stage = COALESCE((SELECT es.stage FROM evolution_stages es WHERE es.species = pets.species
+            AND es.min_level <= MAX(level, CAST((xp + CASE ? WHEN 'play' THEN 4 WHEN 'feed' THEN 3 ELSE 2 END) / 100 AS INTEGER) + 1)
+            ORDER BY es.min_level DESC LIMIT 1), stage),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?) AND changes() = 1""",
+        (action, action, action, action, action, action, key),
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key)
+        SELECT ?, pair_id, actor_user_id, 1, 'pet_action:' || action, 'pet-action:' || idempotency_key
+        FROM pet_actions WHERE idempotency_key = ? AND changes() = 1""",
+        (str(uuid.uuid4()), key),
+    )
+    db.execute(
+        """UPDATE wallets SET balance = balance + 1, updated_at = CURRENT_TIMESTAMP
+        WHERE pair_id = (SELECT pair_id FROM pet_actions WHERE idempotency_key = ?) AND changes() = 1""",
+        (key,),
+    )
+    return inserted
+
+
+def complete_daily_quest(db: sqlite3.Connection, pair_id: str, actor_id: int, code: str, action: str, key: str) -> int:
+    db.execute(
+        """INSERT OR IGNORE INTO quest_completions (id, quest_id, pair_id, completed_by, idempotency_key)
+        SELECT ?, q.id, pm.pair_id, ?, ? FROM quests q
+        JOIN pair_members pm ON pm.user_id = ? JOIN pairs p ON p.id = pm.pair_id
+        WHERE q.code = ? AND q.active = 1 AND p.status = 'active'
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM pet_actions pa WHERE pa.pair_id = pm.pair_id
+          AND pa.action = q.required_action AND pa.created_at >= datetime('now', 'start of day')))""",
+        (str(uuid.uuid4()), actor_id, key, actor_id, code, action),
+    )
+    inserted = db.execute("SELECT changes()").fetchone()[0]
+    db.execute(
+        """UPDATE pets SET
+          xp = xp + (SELECT q.reward_xp FROM quests q JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?),
+          level = MAX(level, CAST((xp + (SELECT q.reward_xp FROM quests q JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?)) / 100 AS INTEGER) + 1),
+          stage = COALESCE((SELECT es.stage FROM evolution_stages es WHERE es.species = pets.species
+            AND es.min_level <= MAX(level, CAST((xp + (SELECT q.reward_xp FROM quests q JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?)) / 100 AS INTEGER) + 1)
+            ORDER BY es.min_level DESC LIMIT 1), stage),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE pair_id = (SELECT pair_id FROM quest_completions WHERE idempotency_key = ?) AND changes() = 1""",
+        (key, key, key, key),
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO ledger (id, pair_id, actor_user_id, amount, reason, idempotency_key)
+        SELECT ?, qc.pair_id, qc.completed_by, q.reward_coins, 'quest:' || q.code,
+          'quest-reward:' || qc.idempotency_key
+        FROM quest_completions qc JOIN quests q ON q.id = qc.quest_id
+        WHERE qc.idempotency_key = ? AND changes() = 1""",
+        (str(uuid.uuid4()), key),
+    )
+    db.execute(
+        """UPDATE wallets SET balance = balance + (SELECT q.reward_coins FROM quests q
+          JOIN quest_completions qc ON qc.quest_id = q.id WHERE qc.idempotency_key = ?),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE pair_id = (SELECT pair_id FROM quest_completions WHERE idempotency_key = ?) AND changes() = 1""",
+        (key, key),
+    )
+    return inserted
+
+
+def main() -> None:
+    db = sqlite3.connect(":memory:")
+    apply_migrations(db)
+
+    db.execute("INSERT INTO users (id, telegram_id, first_name) VALUES (1, '1001', 'Owner'), (2, '1002', 'Partner'), (3, '1003', 'Other')")
+    pair_id = str(uuid.uuid4())
+    create_pair(db, pair_id, 1, str(uuid.uuid4()), "invite-hash")
+    db.execute("UPDATE pets SET xp = 97 WHERE pair_id = ?", (pair_id,))
+
+    check(accept_invite(db, pair_id, 2, "invite-hash") == 1, "Partner invitation should be accepted")
+    db.execute(
+        "UPDATE pairs SET status = 'active', activated_at = CURRENT_TIMESTAMP, invite_code_hash = NULL WHERE id = ? AND (SELECT COUNT(*) FROM pair_members WHERE pair_id = ?) = 2",
+        (pair_id, pair_id),
+    )
+    check(db.execute("SELECT status FROM pairs WHERE id = ?", (pair_id,)).fetchone()[0] == "active", "Pair should become active")
+
+    action_key = str(uuid.uuid4())
+    check(care(db, pair_id, 2, "feed", action_key) == 1, "First care action should be inserted")
+    check(care(db, pair_id, 2, "feed", action_key) == 0, "Retry must not insert a duplicate care action")
+    pet = db.execute("SELECT hunger, xp, level, stage FROM pets WHERE pair_id = ?", (pair_id,)).fetchone()
+    check(pet == (0, 100, 2, "baby"), f"Care action should update needs and trigger evolution: {pet}")
+    check(db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 1, "Care retry must not duplicate coins")
+
+    day = db.execute("SELECT date('now')").fetchone()[0]
+    quest_key = f"quest:{pair_id}:daily_feed:{day}"
+    check(complete_daily_quest(db, pair_id, 1, "daily_feed", "feed", quest_key) == 1, "First daily quest claim should succeed")
+    check(complete_daily_quest(db, pair_id, 2, "daily_feed", "feed", quest_key) == 0, "Second pair member must not claim the same daily quest twice")
+    pet = db.execute("SELECT xp, level, stage FROM pets WHERE pair_id = ?", (pair_id,)).fetchone()
+    wallet = db.execute("SELECT balance FROM wallets WHERE pair_id = ?", (pair_id,)).fetchone()[0]
+    check(pet == (105, 2, "baby"), f"Quest XP should be granted once: {pet}")
+    check(wallet == 4, f"Quest coins should be granted once: {wallet}")
+    check(db.execute("SELECT COUNT(*) FROM quest_completions WHERE pair_id = ?", (pair_id,)).fetchone()[0] == 1, "Only one daily quest completion should exist")
+
+    other_pair = str(uuid.uuid4())
+    create_pair(db, other_pair, 3, str(uuid.uuid4()), "other-invite")
+    check(accept_invite(db, other_pair, 1, "other-invite") == 0, "A user must not join a second pair")
+    check(db.execute("SELECT COUNT(*) FROM pair_members WHERE user_id = 1").fetchone()[0] == 1, "Pair membership must remain isolated")
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid")
+
+    print("D1 SQL integration checks passed: migrations, pair invite, shared care, idempotency, quests, rewards, evolution, and membership isolation.")
+
+
+if __name__ == "__main__":
+    main()
