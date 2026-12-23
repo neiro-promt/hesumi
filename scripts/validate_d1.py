@@ -86,6 +86,56 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     else:
         raise AssertionError("The schema must prevent two active characters for one account")
 
+    db.execute(
+        """INSERT INTO account_character_acquisitions
+        (id, user_id, character_instance_id, character_id, source, idempotency_key)
+        VALUES ('acq-starter-1', 1, 'char-1', 'kitten', 'starter_selection', 'starter-selection:1')"""
+    )
+    check(
+        db.execute("SELECT character_id, source FROM account_character_acquisitions WHERE user_id = 1").fetchone()
+        == ("kitten", "starter_selection"),
+        "Starter ownership must have a durable account-owned acquisition history record",
+    )
+    try:
+        db.execute(
+            """INSERT INTO account_character_acquisitions
+            (id, user_id, character_instance_id, character_id, source, idempotency_key)
+            VALUES ('acq-starter-duplicate', 1, 'char-2', 'dragon', 'starter_selection', 'starter-selection:1-retry')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("An account must have at most one starter-selection acquisition")
+    try:
+        db.execute(
+            """INSERT INTO account_character_acquisitions
+            (id, user_id, character_instance_id, character_id, source, idempotency_key)
+            VALUES ('acq-idempotency-duplicate', 2, 'char-3', 'dog', 'future_reward', 'starter-selection:1')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Character acquisition idempotency keys must be unique")
+    try:
+        db.execute(
+            """INSERT INTO account_character_acquisitions
+            (id, user_id, character_instance_id, character_id, source, idempotency_key)
+            VALUES ('acq-invalid-user', 99, 'unknown-char', 'ghost', 'future_reward', 'future:invalid-user')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Acquisition history must reference a real account")
+    db.execute(
+        """INSERT INTO account_character_acquisitions
+        (id, user_id, character_instance_id, character_id, source, idempotency_key)
+        VALUES ('acq-future-source', 1, 'char-2', 'dragon', 'future_reward', 'future-reward:1')"""
+    )
+    check(
+        db.execute("SELECT COUNT(*) FROM account_character_acquisitions WHERE user_id = 1").fetchone()[0] == 2,
+        "Acquisition history must support future source types without enabling their grant flows",
+    )
+
     db.execute("INSERT INTO account_coin_wallets (user_id, balance) VALUES (1, 25)")
     db.execute(
         "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) VALUES ('coin-1', 1, 25, 'test_credit', 'test-credit-1')"
@@ -170,7 +220,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 13, f"Expected 13 migrations, found {len(migrations)}")
+    check(len(migrations) == 14, f"Expected 14 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -572,7 +622,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1/config checks passed: 13 migrations, account profiles/characters/wallets/daily usage/blocks, Telegram group membership/update deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
+    print("D1/config checks passed: 14 migrations, account profiles/characters/acquisition history/wallets/daily usage/blocks, Telegram group membership/update deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
