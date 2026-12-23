@@ -4,6 +4,7 @@ import type { CharacterStage } from "./domain/characters";
 import { isCountableTelegramMessage, type TelegramUpdateLike } from "./domain/countable-message";
 import { getMessageUsageScope, getNextLocalMidnight } from "./domain/message-limits";
 import { hasActiveGroupPlusSubscription } from "./domain/plus-entitlement";
+import { PLUS_CURRENCY, PLUS_PERIOD_SECONDS, PLUS_PRICE_STARS, isValidTelegramStarsPayment, isValidTelegramStarsPreCheckout } from "./domain/telegram-stars";
 
 interface Env {
   DB: D1Database;
@@ -432,9 +433,6 @@ async function handleEvolveCharacter(request: Request, env: Env, session: Sessio
   });
 }
 
-const PLUS_PRICE_STARS = 200;
-const PLUS_PERIOD_SECONDS = 30 * 24 * 60 * 60;
-const PLUS_ORDER_TTL_SECONDS = 15 * 60;
 
 async function telegramApi<T>(env: Env, method: string, payload: Record<string, unknown>): Promise<T> {
   if (!env.BOT_TOKEN) throw new Error("Telegram Bot API is not configured");
@@ -508,15 +506,17 @@ async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env
     ? await env.DB.prepare("SELECT 1 AS invoice_ready FROM telegram_star_orders WHERE id = ? AND invoice_url IS NOT NULL")
       .bind(order.id).first()
     : null;
-  let valid = Boolean(order
-    && order.telegram_id === String(query.from!.id)
-    && order.amount === PLUS_PRICE_STARS
-    && order.currency === "XTR"
-    && query.total_amount === PLUS_PRICE_STARS
-    && query.currency === "XTR"
-    && order.status === "pending"
-    && Date.parse(order.expires_at.replace(" ", "T") + (order.expires_at.includes("Z") ? "" : "Z")) > Date.now()
-    && invoiceReady);
+  let valid = Boolean(order && isValidTelegramStarsPreCheckout({
+    telegramId: String(query.from!.id),
+    expectedTelegramId: order.telegram_id,
+    orderAmount: order.amount,
+    orderCurrency: order.currency,
+    orderStatus: order.status,
+    expiresAt: order.expires_at,
+    invoiceIssued: Boolean(invoiceReady),
+    paymentAmount: Number(query.total_amount),
+    paymentCurrency: String(query.currency)
+  }));
 
   if (order) {
     try {
@@ -561,16 +561,22 @@ async function handleSuccessfulPaymentUpdate(update: Record<string, unknown>, en
   ).bind(payment.invoice_payload).first<{
     id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string;
   }>();
-  if (!order || order.telegram_id !== String(message.from!.id)
-    || order.amount !== PLUS_PRICE_STARS || order.currency !== "XTR"
-    || payment.currency !== "XTR" || payment.total_amount !== PLUS_PRICE_STARS) {
+  const approvedCheckout = order ? await env.DB.prepare(
+    "SELECT 1 AS approved FROM telegram_star_precheckout_queries WHERE order_id = ? AND user_id = ? AND approved = 1"
+  ).bind(order.id, order.user_id).first<{ approved: number }>() : null;
+  if (!order || !isValidTelegramStarsPayment({
+    telegramId: String(message.from!.id),
+    expectedTelegramId: order.telegram_id,
+    orderAmount: order.amount,
+    orderCurrency: order.currency,
+    paymentAmount: Number(payment.total_amount),
+    paymentCurrency: String(payment.currency),
+    payloadMatches: true,
+    chargeId: payment.telegram_payment_charge_id,
+    approvedPreCheckout: Boolean(approvedCheckout)
+  })) {
     return json({ error: "Payment does not match a valid HESUMI Plus order" }, 400);
   }
-
-  const approvedCheckout = await env.DB.prepare(
-    "SELECT 1 AS approved FROM telegram_star_precheckout_queries WHERE order_id = ? AND user_id = ? AND approved = 1"
-  ).bind(order.id, order.user_id).first<{ approved: number }>();
-  if (!approvedCheckout) return json({ error: "No approved Telegram pre-checkout exists for this order" }, 400);
 
   const paymentId = crypto.randomUUID();
   const subscriptionId = crypto.randomUUID();
