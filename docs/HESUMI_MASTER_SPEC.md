@@ -23,7 +23,7 @@
 - **УТВЕРЖДЕНО:** часовой пояс группы задаётся при настройке и должен подтверждаться администратором/создателем Telegram-группы. Если timezone Plus-группы не настроен, Plus-счётчик не должен молча использовать UTC или МСК.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Free-счётчик использует accountId + account timezone; Plus-счётчик — primaryGroupId + group timezone. Валидировать IANA timezone на сервере; не доверять произвольным клиентским датам.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** сервер проверяет Plus только по записи account_plus_subscriptions (provider telegram_stars, status active, starts_at <= now, expires_at > now); client flags не используются. Если нет действующей записи, применяется Free.
-- **ТРЕБУЕТ РЕАЛИЗАЦИИ:** Telegram Stars invoice/checkout, pre_checkout_query, verified successful_payment, продление и запись entitlement. До появления платёжного потока Plus не активируется автоматически; тестовые или фиктивные подписки не создавать.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Telegram Stars checkout использует одноразовый invoice на 200 XTR за 30 дней. Автопродление не включено; Plus выдаётся только после проверенного `successful_payment`. Повторная покупка прибавляет 30 дней к текущему сроку, если он ещё действует.
 - **УТВЕРЖДЕНО:** после достижения лимита личный прогресс соответствующего лимита останавливается; общая статистика чата продолжает расти.
 - **УТВЕРЖДЕНО:** прогресс не сбрасывается при переходе в другой чат.
 - **УТВЕРЖДЕНО:** считать обычные текстовые сообщения, пользовательские сообщения с медиа/подписью, стикеры, GIF, голосовые/видеосообщения и другие реальные пользовательские типы сообщений; пересылка от реального пользователя считается одним сообщением.
@@ -64,6 +64,11 @@
 - **УТВЕРЖДЕНО:** множитель прогресса сообщений растёт с каждым новым персонажем: ×1,1; ×1,2; ×1,3 и далее шагом 0,1 до ×2,0; активируется после вылупления; действует только на эволюцию, не на XP/достижения/задания; округление до ближайшего целого; Plus не влияет.
 - **ТРЕБУЕТ РЕШЕНИЯ:** что именно считается «новым персонажем» для шага множителя при повторном выборе уже имеющегося персонажа, и как обрабатывать выбор персонажа после достижения максимума ×2,0.
 
+
+### XP thresholds — separate implementation task
+- **УТВЕРЖДЁННЫЕ ЦЕЛЕВЫЕ ПОРОГИ:** Egg — starting stage; Baby — 10,000 accumulated XP; Child — 25,000; Teen — 50,000; Adult — 80,000.
+- **ТРЕБУЕТ ОТДЕЛЬНОЙ РЕАЛИЗАЦИИ:** current character evolution API still uses the approved Coins-cost evolution transaction and does not implement these accumulated-XP thresholds. Do not mix the XP-threshold progression into the Telegram Stars payment change; preserve both systems until their relationship is explicitly specified.
+
 ## 4. Coins, Market и Plus
 
 - **УТВЕРЖДЕНО:** Coins принадлежат аккаунту, не передаются и не выдаются за матчи; тратятся только на эволюцию и Market.
@@ -72,7 +77,7 @@
 - **УТВЕРЖДЕНО:** если все редкие предметы уже собраны, вместо выбора предмета начисляется 250 Coins.
 - **УТВЕРЖДЕНО:** для игры с другими пользователями Plus должен быть у обоих участников.
 - **УТВЕРЖДЕНО:** рейтинговые игры требуют Plus, уровень аккаунта 15 и персонажа стадии Ребёнок или выше.
-- **ТРЕБУЕТ РЕШЕНИЯ:** цена Plus, платёжный провайдер и финальная платёжная модель. Не реализовывать платёжные операции до отдельного согласования.
+- **УТВЕРЖДЕНО:** HESUMI Plus стоит 200 Telegram Stars за 30 дней. Каждая покупка — отдельное ручное действие пользователя; автоматическое списание/продление отключено.
 
 ## 5. Игры и рейтинг
 
@@ -172,7 +177,7 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** webhook registration and message counting run on the Worker; the final dedupe + counter + account progress update is one D1 batch. It does not award XP or Coins and does not change the message-to-XP formula.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** user timezone can be set through Mini App/API. The first Mini App visit saves the device IANA timezone only when the account has never explicitly configured one. UTC is the server default.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** group timezone setting calls Telegram Bot API getChatMember and accepts only creator/administrator status. Bot must be administrator to reliably verify group members.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Plus entitlement is read from account_plus_subscriptions and checked for provider, status, start and expiry. Duplicate charge IDs and idempotency keys are constrained by D1.
-- **ТРЕБУЕТ РЕАЛИЗАЦИИ:** actual Telegram Stars payment checkout/invoice, pre-checkout validation, verified payment event processing and renewal. The subscription table is intentionally empty until a real payment flow exists; no paid services or fake entitlements were introduced.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Plus entitlement is read from account_plus_subscriptions and checked for provider, status, start and expiry. Telegram Stars orders and payment history are persisted separately; charge IDs, update IDs, order IDs, payloads and idempotency keys are unique. Successful payments atomically add one 30-day entitlement and the approved 250-Coins purchase reward. Refunds revoke the entitlement associated with the refunded charge.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** one-time Telegram Stars invoice creation, pre-checkout validation, successful payment processing, idempotent extension, payment history and Stars refund path are implemented in the branch. Real Telegram test-environment and production-bot verification remain a launch gate.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** webhook must be registered manually with HTTPS URL, TELEGRAM_WEBHOOK_SECRET and allowed_updates including message. Privacy Mode must be disabled or bot must be admin; historical messages are not available.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** message dedup records are retained for 30 days and processed update IDs for 2 days by the Worker cron; no message body is retained.
