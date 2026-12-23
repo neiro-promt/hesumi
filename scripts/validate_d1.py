@@ -231,6 +231,22 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         pass
     else:
         raise AssertionError("Telegram Stars payment charge IDs must be unique to prevent duplicate Plus grants")
+    db.execute("UPDATE account_profiles SET primary_group_id = '-1001234567890' WHERE user_id = 2")
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        VALUES ('plus-2', 2, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-2', 'stars-invoice-2')"""
+    )
+    try:
+        db.execute(
+            """INSERT INTO account_plus_subscriptions
+            (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+            VALUES ('plus-idempotency-duplicate', 3, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-3', 'stars-invoice-2')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram Stars idempotency keys must be unique to prevent repeated subscription grants")
 
     # Exercise the same conditional UPSERT pattern used by the Worker. SQLite serializes
     # these statements in D1 batches; a repeated update/message cannot consume the counter twice.
