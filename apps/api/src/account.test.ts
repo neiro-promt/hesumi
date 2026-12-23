@@ -58,6 +58,7 @@ function makeDb(acquisitions: Array<{ character_instance_id: string; character_i
           if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
           if (query.includes("LEFT JOIN account_profiles")) return account as T;
           if (query.includes("SELECT balance FROM account_coin_wallets")) return { balance: 125 } as T;
+          if (query.includes("SELECT status, starts_at, expires_at FROM account_plus_subscriptions")) return null;
           if (query.includes("SELECT id FROM users")) return { id: 7 } as T;
           return null;
         },
@@ -69,6 +70,7 @@ function makeDb(acquisitions: Array<{ character_instance_id: string; character_i
           if (query.includes("FROM account_character_acquisitions")) return { results: acquisitions as T[] };
           if (query.includes("FROM telegram_group_memberships")) return { results: groups as T[] };
           if (query.includes("FROM account_blocks")) return { results: blocks as T[] };
+          if (query.includes("FROM telegram_star_payments")) return { results: [] as T[] };
           return { results: [] as T[] };
         }
       };
@@ -139,7 +141,9 @@ describe("GET /api/account", () => {
           createdAt: "2026-12-23 10:00:00"
         }
       ],
-      wallet: { balance: 125 }
+      wallet: { balance: 125 },
+      plus: { active: false, startsAt: null, expiresAt: null, priceStars: 200, periodDays: 30, autoRenew: false },
+      plusPayments: []
     });
   });
 
