@@ -1,4 +1,5 @@
 import { evaluateEvolution } from "./domain/evolution";
+import { getCharacter } from "./domain/characters";
 import type { CharacterStage } from "./domain/characters";
 
 interface Env {
@@ -195,6 +196,98 @@ async function handleUnblockAccount(request: Request, env: Env, session: Session
     "DELETE FROM account_blocks WHERE blocker_user_id = ? AND blocked_user_id = ?"
   ).bind(user.id, target.id).run();
   return json({ unblocked: (result.meta?.changes ?? 0) === 1 });
+}
+
+async function handleChooseStarterCharacter(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { characterId?: unknown };
+  try {
+    body = await request.json() as { characterId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.characterId !== "string" || !getCharacter(body.characterId)) {
+    return json({ error: "Choose one of the eight available HESUMI characters" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const readStarter = () => env.DB.prepare(
+    "SELECT id, character_instance_id, character_id, source, source_reference, acquired_at FROM account_character_acquisitions WHERE user_id = ? AND source = 'starter_selection' LIMIT 1"
+  ).bind(user.id).first<{
+    id: string;
+    character_instance_id: string;
+    character_id: string;
+    source: string;
+    source_reference: string | null;
+    acquired_at: string;
+  }>();
+
+  const respondWithExisting = async (existing: Awaited<ReturnType<typeof readStarter>>) => {
+    if (!existing) return null;
+    if (existing.character_id !== body.characterId) {
+      return json({ error: "Your free starter character has already been selected and cannot be replaced" }, 409);
+    }
+    const character = await env.DB.prepare(
+      "SELECT id, character_id, stage, is_active FROM account_characters WHERE id = ? AND user_id = ?"
+    ).bind(existing.character_instance_id, user.id).first<{
+      id: string; character_id: string; stage: CharacterStage; is_active: number;
+    }>();
+    if (!character) return json({ error: "Starter acquisition history exists but the character record is unavailable" }, 409);
+    return json({
+      selected: true,
+      alreadySelected: true,
+      character: { id: character.id, characterId: character.character_id, stage: character.stage, isActive: character.is_active === 1 },
+      acquisition: { characterId: existing.character_id, source: existing.source, acquiredAt: existing.acquired_at }
+    });
+  };
+
+  const priorStarter = await readStarter();
+  const priorResponse = await respondWithExisting(priorStarter);
+  if (priorResponse) return priorResponse;
+
+  const existingCharacter = await env.DB.prepare(
+    "SELECT id FROM account_characters WHERE user_id = ? LIMIT 1"
+  ).bind(user.id).first<{ id: string }>();
+  if (existingCharacter) {
+    return json({ error: "This account already has a character in its collection; existing ownership will not be replaced" }, 409);
+  }
+
+  const characterInstanceId = crypto.randomUUID();
+  const acquisitionId = crypto.randomUUID();
+  const idempotencyKey = "starter-selection:" + user.id;
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO account_characters (id, user_id, character_id, stage, is_active) SELECT ?, ?, ?, 'egg', 1 WHERE NOT EXISTS (SELECT 1 FROM account_character_acquisitions WHERE user_id = ? AND source = 'starter_selection') AND NOT EXISTS (SELECT 1 FROM account_characters WHERE user_id = ?)"
+      ).bind(characterInstanceId, user.id, body.characterId, user.id, user.id),
+      env.DB.prepare(
+        "INSERT INTO account_character_acquisitions (id, user_id, character_instance_id, character_id, source, source_reference, idempotency_key) SELECT ?, ?, ?, ?, 'starter_selection', NULL, ? WHERE EXISTS (SELECT 1 FROM account_characters WHERE id = ? AND user_id = ? AND character_id = ?) AND NOT EXISTS (SELECT 1 FROM account_character_acquisitions WHERE user_id = ? AND source = 'starter_selection')"
+      ).bind(acquisitionId, user.id, characterInstanceId, body.characterId, idempotencyKey, characterInstanceId, user.id, body.characterId, user.id)
+    ]);
+  } catch {
+    const racedStarter = await readStarter();
+    const racedResponse = await respondWithExisting(racedStarter);
+    if (racedResponse) return racedResponse;
+    return json({ error: "Could not safely create the starter character. Please retry." }, 409);
+  }
+
+  if ((results[0] as D1Change)?.meta?.changes !== 1 || (results[1] as D1Change)?.meta?.changes !== 1) {
+    const racedStarter = await readStarter();
+    const racedResponse = await respondWithExisting(racedStarter);
+    if (racedResponse) return racedResponse;
+    return json({ error: "A character already exists in this account or the starter selection could not be completed" }, 409);
+  }
+
+  return json({
+    selected: true,
+    alreadySelected: false,
+    character: { id: characterInstanceId, characterId: body.characterId, stage: "egg", isActive: true },
+    acquisition: { characterId: body.characterId, source: "starter_selection" }
+  }, 201);
 }
 
 async function handleSelectActiveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
@@ -446,7 +539,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
   }>();
   if (!account) return json({ error: "User not found" }, 404);
 
-  const [characters, groups, blocks, wallet] = await Promise.all([
+  const [characters, groups, blocks, wallet, acquisitions] = await Promise.all([
     env.DB.prepare(
       "SELECT id, character_id, stage, is_active, created_at FROM account_characters WHERE user_id = ? ORDER BY created_at, id"
     ).bind(account.id).all<{
@@ -475,7 +568,16 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
     }>(),
     env.DB.prepare(
       "SELECT balance FROM account_coin_wallets WHERE user_id = ?"
-    ).bind(account.id).first<{ balance: number }>()
+    ).bind(account.id).first<{ balance: number }>(),
+    env.DB.prepare(
+      "SELECT character_instance_id, character_id, source, source_reference, acquired_at FROM account_character_acquisitions WHERE user_id = ? ORDER BY acquired_at, id"
+    ).bind(account.id).all<{
+      character_instance_id: string;
+      character_id: string;
+      source: string;
+      source_reference: string | null;
+      acquired_at: string;
+    }>()
   ]);
 
   return json({
@@ -494,6 +596,13 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       stage: character.stage,
       isActive: character.is_active === 1,
       createdAt: character.created_at
+    })),
+    characterAcquisitions: acquisitions.results.map((acquisition) => ({
+      characterInstanceId: acquisition.character_instance_id,
+      characterId: acquisition.character_id,
+      source: acquisition.source,
+      sourceReference: acquisition.source_reference,
+      acquiredAt: acquisition.acquired_at
     })),
     groups: groups.results.map((group) => ({
       chatId: group.chat_id,
@@ -1186,7 +1295,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/choose-starter" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -1220,6 +1329,7 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/security/block") return handleBlockAccount(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/security/unblock") return handleUnblockAccount(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/characters/choose-starter") return handleChooseStarterCharacter(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/characters/active") return handleSelectActiveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
