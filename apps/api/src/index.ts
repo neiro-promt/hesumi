@@ -14,6 +14,7 @@ interface Env {
   ADMIN_TELEGRAM_IDS?: string;
   TELEGRAM_API_MODE?: string;
   SUPPORT_CONTACT?: string;
+  WEB_APP_ORIGINS?: string;
 }
 
 type Session = { telegramId: string; expiresAt: number };
@@ -1789,8 +1790,7 @@ async function handleMyPair(env: Env, session: Session): Promise<Response> {
   return json({ pair, members: members.results });
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+async function routeRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/api/health") return json({ service: "hesumi-api", status: "ok" });
     if (request.method === "POST" && url.pathname === "/api/telegram/webhook") return handleTelegramWebhook(request, env);
@@ -1863,6 +1863,39 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/leaderboard") return handleLeaderboard(env, session);
     }
     return json({ error: "Not found" }, 404);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get("origin");
+    const allowedOrigins = (env.WEB_APP_ORIGINS ?? "")
+      .split(",").map((value) => value.trim()).filter(Boolean);
+    const originAllowed = Boolean(origin && allowedOrigins.includes(origin));
+
+    if (request.method === "OPTIONS") {
+      if (!originAllowed) return new Response(null, { status: 403 });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": origin!,
+          "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+          "access-control-allow-headers": "authorization, content-type",
+          "access-control-max-age": "86400",
+          "vary": "Origin"
+        }
+      });
+    }
+
+    const response = await routeRequest(request, env);
+    if (!originAllowed) return response;
+    const headers = new Headers(response.headers);
+    headers.set("access-control-allow-origin", origin!);
+    headers.set("vary", "Origin");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
   },
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     await env.DB.batch([
