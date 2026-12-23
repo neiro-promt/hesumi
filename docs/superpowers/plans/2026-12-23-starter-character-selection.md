@@ -54,8 +54,11 @@
 ### Task 2: First-run character selection UI
 
 **Files:**
+- Create: `apps/web/src/CharacterSprite.tsx`
+- Create: `apps/web/src/CharacterSprite.test.tsx`
 - Modify: `apps/web/src/AccountApp.tsx`
 - Modify: `apps/web/src/account.css`
+- Modify: `vitest.config.ts`
 
 **Interfaces:**
 - Consumes: `AccountData.characters`, `AccountData.characterAcquisitions`, and `POST /api/characters/choose-starter`.
@@ -63,6 +66,7 @@
 
 - [x] **Step 1: Implement the selection action** with busy/error states and a server reload after success.
 - [x] **Step 2: Replace the empty-collection placeholder** with eight selectable cards using the approved display names and traits.
+- [x] **Step 2a: Add eight individual SVG silhouettes** with stage-aware visual variants and character-specific idle motion; add React server-rendered component tests and include TSX tests in Vitest.
 - [x] **Step 3: Keep the normal collection UI** for any account that already owns characters; never infer or persist ownership in browser storage.
 - [x] **Step 4: Run TypeScript checks and production build**, then commit the UI.
 
@@ -88,10 +92,11 @@
 - **Ruling:** acquisition history is linked to the account but deliberately not FK-cascaded to the character instance. The API writes the character and history atomically; keeping the provenance record independent means a future inventory-lifecycle change cannot erase the acquisition audit. Cost if this ruling is wrong: a manual database edit could leave a history row pointing to a missing character; no application delete path exists.
 - The API creates the starter character and acquisition history atomically; the migration and endpoint preserve existing character collections and do not touch wallets or Coins.
 - The UI displays eight free starter cards only for an account whose server-owned collection and starter history are both empty.
+- `CharacterSprite` provides eight original crisp-edge SVG silhouettes with stage-aware variants across all five approved stages; the selection and collection use these sprites with eight distinct idle motions. Vitest now includes TSX tests, with 9 sprite-rendering assertions.
 - **TDD RED:** a database-write failure regression test demonstrated that a failed D1 batch was incorrectly returned as `409 Conflict`.
 - **TDD GREEN:** the handler now returns `500` when the atomic write fails without an existing winner, while preserving `200`/`409` for same/different concurrent selections.
-- Latest confirmed code CI: [51373175481](https://github.com/neiro-promt/hesumi/actions/runs/51373175481) — 83/83 tests passed, all 14 D1 migrations/config checks passed, TypeScript and production build passed, npm audit reported 0 vulnerabilities.
-- Documentation-only follow-up after this run records the non-cascading acquisition-history reference; final CI for that documentation commit is pending.
+- Latest confirmed code CI: [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073) — 92/92 tests passed across 6 test files, all 14 D1 migrations/config checks passed, TypeScript and production build passed, npm audit reported 0 vulnerabilities.
+- The final sprite and Vitest configuration commits were included in CI run [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073); this is the latest full verification run.
 
 ## Execution notes
 
