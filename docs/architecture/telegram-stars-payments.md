@@ -35,6 +35,9 @@
 - If Telegram confirms a refund but local D1 reconciliation fails, the admin endpoint returns a retryable 503 instead of falsely reporting completion. The webhook refund update can complete reconciliation; verify the payment ledger and entitlement before closing the support case.
 - Refunds do not reverse Coins already spent or alter historical game outcomes. A manual support policy for spent rewards is still required before public launch.
 
+## Payment support
+Telegram's digital-goods guidance requires bots and Mini Apps to support payment questions through `/paysupport`. The webhook responds to this private-chat command with the configured `SUPPORT_CONTACT`. Set a real, monitored support contact before public sales; without it the bot can only report that support is not configured.
+
 ## Webhook configuration
 
 The webhook must be registered with a strong `secret_token` and `allowed_updates` containing at least:
@@ -46,7 +49,7 @@ Continue to include any other update types HESUMI already needs. Do not configur
 ## Test and launch limitations
 
 - Migration `0016_telegram_stars_checkout.sql` is additive and has not been applied to production.
-- Automated tests and SQLite schema/transaction validation do not replace payment testing with Telegram's dedicated test environment.
+- Automated tests and SQLite schema/transaction validation do not replace payment testing with Telegram's dedicated test environment. The Worker supports that environment through `TELEGRAM_API_MODE=test`.
 - Before launch, configure the test bot/webhook and exercise success, cancellation, duplicate delivery, renewal, expiry and refund end-to-end.
 - Telegram Stars payments for digital goods/services must use XTR; no external payment provider or bank-card flow is used.
 - `createInvoiceLink` is used because Mini App opens invoice links; the order is a one-time purchase, not a recurring Telegram subscription.
