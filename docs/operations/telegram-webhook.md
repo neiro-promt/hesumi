@@ -50,7 +50,7 @@ After the Worker is deployed and D1 migrations are applied, set the webhook URL 
 
 https://YOUR-WORKER-DOMAIN/api/telegram/webhook
 
-Use Telegram setWebhook and supply the same TELEGRAM_WEBHOOK_SECRET value as secret_token. Set allowed_updates to ["message"] for this implementation.
+Use Telegram setWebhook and supply the same TELEGRAM_WEBHOOK_SECRET value as secret_token. Set `allowed_updates` to `["message","pre_checkout_query"]`. The `message` update is required for group counting and also carries private-chat `successful_payment` and `refunded_payment` service messages. `pre_checkout_query` is required to validate Stars invoices before Telegram accepts payment.
 
 Telegram should return {"ok":true,"result":true}. Then send a normal message in a test group and open GET /api/account in the Mini App; the group should appear in the account's groups list and eligible messages should begin counting after the user selects it as primary.
 
@@ -74,7 +74,7 @@ When an active Plus entitlement exists in a group but the group timezone has not
 
 The Worker checks account_plus_subscriptions in D1, never a client flag. An entitlement is active only when provider is telegram_stars, status is active, starts_at is not in the future and expires_at is later than the current server time. Expired, revoked, malformed or absent records do not activate Plus.
 
-Migration 0015 creates the server-owned subscription table with unique Telegram payment charge IDs and idempotency keys. The actual Telegram Stars invoice/checkout, pre_checkout_query validation, verified successful_payment processing, subscription renewal and pricing are not implemented. The table remains empty until a real payment flow is built. No fake entitlement, paid provider, or payment service was added.
+Migration 0015 creates the server-owned subscription table. Migration 0016 adds one-time Telegram Stars orders, pre-checkout approvals and a payment ledger. HESUMI Plus costs 200 XTR for 30 days. The Worker creates a one-time invoice link, validates pre-checkout, and grants Plus only after the verified successful_payment service update. Early manual renewals preserve unused days. Automatic recurring billing is intentionally disabled. The same atomic payment transaction grants the approved 250-Coins purchase reward. Telegram refundStarPayment is available through the authenticated admin refund endpoint; refunded_payment service updates revoke only the entitlement associated with that charge.
 
 ## Current limitations and owner actions
 
@@ -85,5 +85,16 @@ Migration 0015 creates the server-owned subscription table with unique Telegram 
 - The owner must configure BotFather Privacy Mode and add the bot to groups.
 - A group administrator must set each group's timezone in the Mini App.
 - Real Telegram delivery and getChatMember checks require the real BOT_TOKEN and group administrator rights; CI uses mocks and in-memory SQLite.
-- Telegram Stars payments require a separately approved price/period and a real invoice/payment flow. Until that is implemented, all accounts remain Free.
+- Telegram Stars checkout is implemented in the branch but not yet verified with a real Telegram test bot. Before launch, configure the test environment and exercise invoice creation, pre-checkout approval/decline, successful payment, duplicate delivery, early renewal, expiry and refund end-to-end.
 - The XP conversion formula remains unresolved; counted messages accumulate as pending only.
+
+
+## Telegram Stars setup and test
+1. Keep the same bot token and webhook secret. Re-register the webhook with both `message` and `pre_checkout_query` in `allowed_updates`.
+2. The owner must first apply migration `0016_telegram_stars_checkout.sql` to a non-production/test D1 database and deploy a test Worker; neither action was performed in this development task.
+3. Open the Mini App from the Telegram test environment and use HESUMI Plus → 200 ⭐. The API creates an invoice link; the Mini App opens it through Telegram WebApp.
+4. Verify a successful payment creates one payment ledger row, one 30-day entitlement, and one 250-Coins ledger credit. Retry the same webhook update and verify no additional period or Coins are granted.
+5. Make a second manual purchase before expiry and verify the new expiration is exactly 30 days after the previous active expiry. Repeat after expiry and verify a new period begins at successful payment processing time.
+6. Exercise a refund with a test transaction and verify the matching charge's entitlement becomes revoked. Do not issue production refunds as a test.
+
+Telegram's pre-checkout deadline is 10 seconds. The Worker persists the approved pre-checkout result before answering Telegram and returns a retryable error if it cannot complete the Bot API response.
