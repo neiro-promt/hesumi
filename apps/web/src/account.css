@@ -369,3 +369,24 @@ footer span { color: #d89c86; margin: 0 5px; }
   cursor: pointer;
 }
 .secondary-button:disabled { opacity: .58; cursor: not-allowed; }
+
+
+.plus-panel { border-color: #e6d9c8; background: linear-gradient(160deg, #fffaf1, #fff 72%); }
+.plus-status { display: grid; gap: 4px; padding: 11px 12px; border: 1px solid #e8dfd3; border-radius: 11px; background: #fffdf8; }
+.plus-status strong { color: #94745e; font: 800 9px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .5px; }
+.plus-status span { color: #88796c; font-size: 10px; line-height: 1.5; }
+.plus-status.active { border-color: #c8d9b8; background: #f3f8ed; }
+.plus-status.active strong { color: #5e8051; }
+.plus-price { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 8px; padding: 13px 12px; border-radius: 12px; background: #f9f0e5; }
+.plus-price strong { grid-row: span 2; color: #765747; font: 700 34px Georgia, serif; }
+.plus-price span { color: #765747; font-size: 12px; font-weight: 800; }
+.plus-price small { color: #9a8676; font-size: 9px; }
+.plus-benefits { display: grid; gap: 8px; margin: 0; padding: 0 0 0 18px; color: #75685e; font-size: 10px; line-height: 1.5; }
+.plus-no-renew { margin: 0; padding: 9px 10px; border-radius: 9px; background: #f3f7ed; color: #6b805c; font-size: 9px; line-height: 1.5; }
+.plus-buy-button { width: 100%; min-height: 44px; border: 1px solid #8eac78; border-radius: 11px; background: #a8be8a; color: #3e5736; font: 800 10px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .35px; cursor: pointer; }
+.plus-buy-button:disabled { opacity: .6; cursor: wait; }
+.plus-notice { margin: 0; color: #7e6b5b; font-size: 10px; line-height: 1.5; }
+.plus-history { display: grid; gap: 7px; padding-top: 9px; border-top: 1px solid #eee5da; }
+.plus-history > strong { color: #765747; font-size: 10px; }
+.plus-history > div { display: flex; justify-content: space-between; gap: 8px; color: #938173; font-size: 9px; }
+.plus-history b { color: #766355; font-weight: 700; }
