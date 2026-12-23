@@ -21,7 +21,7 @@
 | `wallets`, `ledger` | Coins and transactions belong to a pair | Conflicts with account-owned, non-transferable Coins. Create an account-owned wallet/ledger model; do not copy pair balances to both members. |
 | `pet_actions`, `quests`, `quest_completions` | Shared pet care and pair quest completion | Not equivalent to message-based evolution progress. XP/reward rules also remain unresolved. Do not reuse as the message-progress pipeline. |
 | `evolution_stages` | Species-specific minimum levels | Does not represent the approved fixed Coins cost per stage. The approved stage sequence and prices belong in the character domain model; do not use legacy level thresholds as the cost rule. |
-| `pair_inventory`, `shop_purchases`, `pet_equipment` | Items are owned/equipped by pair | Conflicts with account-owned items and gifts that must be purchased through Market. Redesign ownership and purchase records around accounts. |
+| `items` | Global catalog with prices, categories, rarity, and asset metadata; not directly owned by a user | May be a source for a future Market catalog only after item categories, effects, and purchase rules are approved. Existing furniture/consumable categories are not automatically approved HESUMI features. |\n| `pair_inventory`, `shop_purchases`, `pet_equipment` | Items are owned/equipped by pair | Conflicts with account-owned items and gifts that must be purchased through Market. Redesign ownership and purchase records around accounts. |
 | `room_placements`, `room_settings` | Room layout belongs to pair | No approved rule currently defines room ownership or furniture behavior. Defer reuse until the room/arena design is decided. |
 | `pair_friend_codes`, `pair_friendships` | Social graph links pairs | HESUMI friends are individual player accounts, so the pair-keyed relationship model cannot be used unchanged. |
 | `pair_achievements` | Achievements unlocked by pair | HESUMI achievement and task rules are not fully specified. Keep this legacy subsystem isolated until those rules are approved. |
@@ -39,7 +39,7 @@ The current API handlers require an active pair for most gameplay operations. Th
 - `/api/wardrobe`, `/api/wardrobe/equip`, `/api/wardrobe/unequip`
 - `/api/room` and its placement/theme routes
 - `/api/social` and its friend-code/request/response routes
-- `/api/achievements`, `/api/leaderboard`
+- `/api/achievements`, `/api/leaderboard` (currently ranks pairs by pet level/XP, not players by ELO)
 
 These routes should be replaced or redesigned around account ownership in later milestones. Do not silently reinterpret pair IDs as Telegram user IDs.
 
