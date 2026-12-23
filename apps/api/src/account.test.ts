@@ -42,6 +42,9 @@ function makeDb() {
   const groups = [
     { chat_id: "-1001234567890", chat_title: "HESUMI group", chat_type: "supergroup", last_seen_at: "2026-12-23 11:00:00", is_primary: 1 }
   ];
+  const blocks = [
+    { telegram_id: "987654321", first_name: "Blocked user", username: "blocked_user", created_at: "2026-12-23 12:00:00" }
+  ];
 
   return {
     prepare(query: string) {
@@ -62,6 +65,7 @@ function makeDb() {
         async all<T>() {
           if (query.includes("FROM account_characters")) return { results: characters as T[] };
           if (query.includes("FROM telegram_group_memberships")) return { results: groups as T[] };
+          if (query.includes("FROM account_blocks")) return { results: blocks as T[] };
           return { results: [] as T[] };
         }
       };
@@ -102,6 +106,14 @@ describe("GET /api/account", () => {
           type: "supergroup",
           lastSeenAt: "2026-12-23 11:00:00",
           isPrimary: true
+        }
+      ],
+      blocks: [
+        {
+          telegramId: "987654321",
+          firstName: "Blocked user",
+          username: "blocked_user",
+          createdAt: "2026-12-23 12:00:00"
         }
       ],
       characters: [
