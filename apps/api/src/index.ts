@@ -12,6 +12,8 @@ interface Env {
   SESSION_SECRET: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
   ADMIN_TELEGRAM_IDS?: string;
+  TELEGRAM_API_MODE?: string;
+  SUPPORT_CONTACT?: string;
 }
 
 type Session = { telegramId: string; expiresAt: number };
@@ -436,7 +438,10 @@ async function handleEvolveCharacter(request: Request, env: Env, session: Sessio
 
 async function telegramApi<T>(env: Env, method: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
   if (!env.BOT_TOKEN) throw new Error("Telegram Bot API is not configured");
-  const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+  const apiMethodPath = env.TELEGRAM_API_MODE === "test"
+    ? `/bot${env.BOT_TOKEN}/test/${method}`
+    : `/bot${env.BOT_TOKEN}/${method}`;
+  const response = await fetch(`https://api.telegram.org${apiMethodPath}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -699,6 +704,30 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   const serviceMessage = update.message as Record<string, unknown> | undefined;
   if (serviceMessage?.successful_payment) return handleSuccessfulPaymentUpdate(updateRecord, env);
   if (serviceMessage?.refunded_payment) return handleRefundedPaymentUpdate(updateRecord, env);
+
+  const privateMessage = update.message as {
+    from?: { id?: unknown; is_bot?: unknown };
+    chat?: { id?: unknown; type?: unknown };
+    text?: unknown;
+  } | undefined;
+  if (privateMessage?.chat?.type === "private" && privateMessage.from?.is_bot === false
+    && Number.isSafeInteger(privateMessage.from.id) && Number.isSafeInteger(privateMessage.chat.id)
+    && typeof privateMessage.text === "string"
+    && privateMessage.text.trim().split(/[\\s@]/, 1)[0] === "/paysupport") {
+    const supportContact = env.SUPPORT_CONTACT?.trim();
+    const supportText = supportContact
+      ? `Поддержка HESUMI по вопросам оплаты: ${supportContact}. Укажите дату и сумму платежа; не отправляйте коды входа или данные аккаунта.`
+      : "Поддержка HESUMI пока не настроена. Пожалуйста, обратитесь к владельцу бота по вопросам оплаты.";
+    try {
+      await telegramApi<boolean>(env, "sendMessage", {
+        chat_id: privateMessage.chat.id,
+        text: supportText
+      }, 5000);
+    } catch {
+      return json({ error: "Could not deliver payment support instructions" }, 503);
+    }
+    return json({ ok: true, paymentSupport: true });
+  }
 
   const message = update.message;
   const sender = message?.from as { id?: unknown; is_bot?: unknown; first_name?: unknown; username?: unknown } | undefined;
