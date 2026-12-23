@@ -560,9 +560,35 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
        WHERE CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 0 ELSE account_message_usage_state.counted_messages END < 5000`
     ).bind(account.id, timeZone, usageDate, resetAt, account.id, timeZone, nowMs, nowMs, nowMs, nowMs);
 
+  // Re-check the selected usage scope in the same D1 batch that reserves the update.
+  // This prevents a concurrent primary-group or Plus-entitlement change from consuming
+  // an update ID before the message can be counted under the newly applicable scope.
+  const reserveUpdateStatement = scope === "group"
+    ? env.DB.prepare(
+      `INSERT OR IGNORE INTO telegram_processed_updates (update_id)
+       SELECT ? WHERE EXISTS (
+         SELECT 1 FROM account_profiles
+         WHERE user_id = ? AND primary_group_id = ?
+           AND EXISTS (SELECT 1 FROM telegram_group_settings WHERE chat_id = ? AND time_zone = ?)
+           AND EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+             WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+               AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
+       )`
+    ).bind(update.update_id as number, account.id, chatId, chatId, timeZone, chatId)
+    : env.DB.prepare(
+      `INSERT OR IGNORE INTO telegram_processed_updates (update_id)
+       SELECT ? WHERE EXISTS (
+         SELECT 1 FROM account_profiles
+         WHERE user_id = ? AND primary_group_id = ?
+           AND time_zone = ?
+           AND NOT EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+             WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+               AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
+       )`
+    ).bind(update.update_id as number, account.id, chatId, timeZone, chatId);
+
   const countResults = await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)")
-      .bind(update.update_id as number),
+    reserveUpdateStatement,
     env.DB.prepare(
       "INSERT OR IGNORE INTO telegram_counted_messages (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted) SELECT ?, ?, ?, ?, ?, ?, 0 WHERE changes() = 1 AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND primary_group_id = ?)"
     ).bind(...eventKey, account.id, chatId),
@@ -576,7 +602,13 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   const updateInserted = (countResults[0] as D1Change)?.meta?.changes ?? 0;
   const eventInserted = (countResults[1] as D1Change)?.meta?.changes ?? 0;
   const counterChanged = (countResults[2] as D1Change)?.meta?.changes ?? 0;
-  if (updateInserted === 0) return json({ ok: true, duplicate: true, registered: true, counted: false });
+  if (updateInserted === 0) {
+    const alreadyProcessed = await env.DB.prepare(
+      "SELECT 1 AS processed FROM telegram_processed_updates WHERE update_id = ?"
+    ).bind(update.update_id as number).first<{ processed: number }>();
+    if (alreadyProcessed) return json({ ok: true, duplicate: true, registered: true, counted: false });
+    return json({ error: "Message usage scope changed during processing; Telegram should retry this update" }, 503);
+  }
   return json({
     ok: true,
     duplicate: false,
