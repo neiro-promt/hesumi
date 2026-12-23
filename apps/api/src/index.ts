@@ -434,12 +434,13 @@ async function handleEvolveCharacter(request: Request, env: Env, session: Sessio
 }
 
 
-async function telegramApi<T>(env: Env, method: string, payload: Record<string, unknown>): Promise<T> {
+async function telegramApi<T>(env: Env, method: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
   if (!env.BOT_TOKEN) throw new Error("Telegram Bot API is not configured");
   const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs)
   });
   const result = await response.json() as { ok?: boolean; result?: T; description?: string };
   if (!response.ok || !result.ok || result.result === undefined) {
@@ -487,7 +488,7 @@ async function answerPreCheckout(env: Env, queryId: string, ok: boolean, errorMe
     pre_checkout_query_id: queryId,
     ok,
     ...(ok ? {} : { error_message: errorMessage || "Не удалось подтвердить заказ. Создай новый счёт." })
-  });
+  }, 8000);
 }
 
 async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
@@ -634,10 +635,14 @@ async function handleRefundedPaymentUpdate(update: Record<string, unknown>, env:
     "SELECT id, user_id FROM telegram_star_payments WHERE telegram_payment_charge_id = ? AND status = 'paid'"
   ).bind(chargeId).first<{ id: string; user_id: number }>();
   if (!payment) return json({ ok: true, duplicate: true });
-  await env.DB.batch([
-    env.DB.prepare("UPDATE telegram_star_payments SET status = 'refunded', refunded_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'paid'").bind(payment.id),
-    env.DB.prepare("UPDATE account_plus_subscriptions SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = ? AND status = 'active'").bind(chargeId)
-  ]);
+  try {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE telegram_star_payments SET status = 'refunded', refunded_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'paid'").bind(payment.id),
+      env.DB.prepare("UPDATE account_plus_subscriptions SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = ? AND status = 'active'").bind(chargeId)
+    ]);
+  } catch {
+    return json({ error: "Telegram refund is confirmed but local entitlement reconciliation must be retried" }, 503);
+  }
   return json({ ok: true, refunded: true });
 }
 
