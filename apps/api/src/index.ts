@@ -196,7 +196,7 @@ async function handleSelectPrimaryGroup(request: Request, env: Env, session: Ses
   } catch {
     return json({ error: "Invalid JSON" }, 400);
   }
-  if (typeof body.chatId !== "string" || !/^-?\\d{1,20}$/.test(body.chatId)) {
+  if (typeof body.chatId !== "string" || !/^-?\d{1,20}$/.test(body.chatId)) {
     return json({ error: "Invalid group ID" }, 400);
   }
 
