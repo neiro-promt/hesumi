@@ -267,7 +267,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         "Free counter must stop exactly at 5,000 without exceeding the cap",
     )
     check(
-        db.execute("SELECT total_counted_messages, pending_messages FROM account_profiles WHERE user_id = 1").fetchone() == (5000, 5035),
+        db.execute("SELECT total_counted_messages, pending_messages FROM account_profiles WHERE user_id = 1").fetchone() == (5000, 5000),
         "Only messages accepted by the Free counter may increase account progress totals",
     )
 
