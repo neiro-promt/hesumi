@@ -154,3 +154,140 @@ describe("GET /api/account", () => {
     expect(response.status).toBe(401);
   });
 });
+
+
+describe("POST /api/telegram/webhook", () => {
+  const webhookSecret = "telegram-webhook-secret-with-at-least-32-bytes";
+
+  function makeWebhookDb(firstInsertChanges = 1) {
+    const calls: Array<{ query: string; values: unknown[] }> = [];
+    return {
+      calls,
+      db: {
+        prepare(query: string) {
+          const statement = {
+            query,
+            values: [] as unknown[],
+            bind(...values: unknown[]) {
+              this.values = values;
+              return this;
+            }
+          };
+          return statement;
+        },
+        async batch(statements: unknown[]) {
+          calls.push(...(statements as typeof calls));
+          return [
+            { meta: { changes: firstInsertChanges } },
+            { meta: { changes: 1 } },
+            { meta: { changes: 1 } },
+            { meta: { changes: 1 } }
+          ];
+        }
+      }
+    };
+  }
+
+  const update = {
+    update_id: 987654321,
+    message: {
+      message_id: 42,
+      date: 1798020000,
+      text: "this message body must not be persisted",
+      from: { id: 123456789, is_bot: false, first_name: "Mochi", username: "mochi_user" },
+      chat: { id: -1001234567890, type: "supergroup", title: "HESUMI group" }
+    }
+  };
+
+  it("registers the sender and group without storing message content", async () => {
+    const fake = makeWebhookDb();
+    const env = {
+      DB: fake.db,
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/telegram/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+        body: JSON.stringify(update)
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, duplicate: false, registered: true });
+    expect(fake.calls).toHaveLength(4);
+    expect(fake.calls[0].query).toContain("telegram_processed_updates");
+    expect(fake.calls[3].query).toContain("telegram_group_memberships");
+    expect(JSON.stringify(fake.calls)).not.toContain("this message body must not be persisted");
+  });
+
+  it("reports duplicate update IDs without counting message content", async () => {
+    const fake = makeWebhookDb(0);
+    const env = {
+      DB: fake.db,
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/telegram/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+        body: JSON.stringify(update)
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, duplicate: true, registered: true });
+  });
+
+  it("rejects requests with an incorrect webhook secret", async () => {
+    const fake = makeWebhookDb();
+    const env = {
+      DB: fake.db,
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/telegram/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "wrong-secret" },
+        body: JSON.stringify(update)
+      }),
+      env
+    );
+
+    expect(response.status).toBe(401);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("ignores private messages because only group membership is registered here", async () => {
+    const fake = makeWebhookDb();
+    const env = {
+      DB: fake.db,
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1];
+    const privateUpdate = {
+      update_id: 987654322,
+      message: {
+        from: { id: 123456789, is_bot: false, first_name: "Mochi" },
+        chat: { id: 123456789, type: "private" }
+      }
+    };
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/telegram/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+        body: JSON.stringify(privateUpdate)
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, ignored: true });
+    expect(fake.calls).toHaveLength(0);
+  });
+});
