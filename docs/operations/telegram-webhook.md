@@ -21,6 +21,8 @@ Do not commit any real token or secret.
 - BOT_TOKEN: token received from BotFather; used for Mini App authentication and getChatMember administrator verification.
 - SESSION_SECRET: at least 32 random bytes for signed API sessions.
 - TELEGRAM_WEBHOOK_SECRET: at least 32 random bytes; Telegram sends this in the webhook request header.
+- TELEGRAM_API_MODE: optional; use `test` only with a bot created in Telegram's dedicated test environment. Leave unset or set to `production` for the live Bot API.
+- SUPPORT_CONTACT: support contact displayed by the `/paysupport` command; configure a real contact before selling Plus publicly.
 
 For local development, copy .dev.vars.example to apps/api/.dev.vars and fill it locally. Keep .dev.vars out of Git.
 
@@ -74,7 +76,7 @@ When an active Plus entitlement exists in a group but the group timezone has not
 
 The Worker checks account_plus_subscriptions in D1, never a client flag. An entitlement is active only when provider is telegram_stars, status is active, starts_at is not in the future and expires_at is later than the current server time. Expired, revoked, malformed or absent records do not activate Plus.
 
-Migration 0015 creates the server-owned subscription table. Migration 0016 adds one-time Telegram Stars orders, pre-checkout approvals and a payment ledger. HESUMI Plus costs 200 XTR for 30 days. The Worker creates a one-time invoice link, validates pre-checkout, and grants Plus only after the verified successful_payment service update. Early manual renewals preserve unused days. Automatic recurring billing is intentionally disabled. The same atomic payment transaction grants the approved 250-Coins purchase reward. Telegram refundStarPayment is available through the authenticated admin refund endpoint; refunded_payment service updates revoke only the entitlement associated with that charge.
+Migration 0015 creates the server-owned subscription table. Migration 0016 adds one-time Telegram Stars orders, pre-checkout approvals and a payment ledger. Migration 0017 limits each order to one approved pre-checkout query. HESUMI Plus costs 200 XTR for 30 days. The Worker creates a one-time invoice link, validates pre-checkout, and grants Plus only after the verified successful_payment service update. Early manual renewals preserve unused days. Automatic recurring billing is intentionally disabled. The same atomic payment transaction grants the approved 250-Coins purchase reward. Telegram refundStarPayment is available through the authenticated admin refund endpoint; refunded_payment service updates revoke only the entitlement associated with that charge.
 
 ## Current limitations and owner actions
 
@@ -84,7 +86,9 @@ Migration 0015 creates the server-owned subscription table. Migration 0016 adds 
 - The owner must set Worker secrets, deploy the Worker, and register the Telegram webhook through Bot API.
 - The owner must configure BotFather Privacy Mode and add the bot to groups.
 - A group administrator must set each group's timezone in the Mini App.
-- Real Telegram delivery and getChatMember checks require the real BOT_TOKEN and group administrator rights; CI uses mocks and in-memory SQLite.
+- Real Telegram delivery and getChatMember checks require the appropriate BOT_TOKEN and group administrator rights; CI uses mocks and in-memory SQLite.
+- Telegram's dedicated test environment uses a separate bot/account and Bot API method path `/bot<TOKEN>/test/<METHOD>`; set `TELEGRAM_API_MODE=test` only on the test Worker. Never use a test-environment token with the production API or vice versa.
+- Configure `SUPPORT_CONTACT` and test `/paysupport` before public Plus sales.
 - Telegram Stars checkout is implemented in the branch but not yet verified with a real Telegram test bot. Before launch, configure the test environment and exercise invoice creation, pre-checkout approval/decline, successful payment, duplicate delivery, early renewal, expiry and refund end-to-end.
 - The XP conversion formula remains unresolved; counted messages accumulate as pending only.
 
