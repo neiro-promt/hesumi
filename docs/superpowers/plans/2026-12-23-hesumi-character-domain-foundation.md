@@ -47,12 +47,12 @@
   - `getEvolutionCost(stage: CharacterStage): number | null`.
   - `getCharacter(id: string): CharacterDefinition | undefined`.
 
-- [ ] **Step 1: Write failing tests** for all eight exact name/trait pairs, the five-stage progression, the four exact prices, adult-stage terminal behavior, and unknown character lookup.
-- [ ] **Step 2: Run the focused test** with `npx vitest run apps/api/src/domain/characters.test.ts`; confirm it fails because the module does not yet exist.
-- [ ] **Step 3: Implement** the readonly catalog and pure lookup/progression functions in `apps/api/src/domain/characters.ts`. Use the English stage IDs above only as internal stable identifiers; user-facing labels remain a presentation concern.
-- [ ] **Step 4: Run the focused test** with `npx vitest run apps/api/src/domain/characters.test.ts`; expect PASS.
-- [ ] **Step 5: Run repository checks** with `npm run check`; expect typecheck, all Vitest tests, and Vite build to pass.
-- [ ] **Step 6: Commit** the catalog and tests with message `feat: add approved HESUMI character domain`.
+- [x] **Step 1: Write failing tests** for all eight exact name/trait pairs, the five-stage progression, the four exact prices, adult-stage terminal behavior, and unknown character lookup.
+- [x] **Step 2: Run the focused test** with `npx vitest run apps/api/src/domain/characters.test.ts`; confirm it fails because the module does not yet exist.
+- [x] **Step 3: Implement** the readonly catalog and pure lookup/progression functions in `apps/api/src/domain/characters.ts`. Use the English stage IDs above only as internal stable identifiers; user-facing labels remain a presentation concern.
+- [x] **Step 4: Run the focused test** with `npx vitest run apps/api/src/domain/characters.test.ts`; expect PASS.
+- [x] **Step 5: Run repository checks** with `npm run check`; expect typecheck, all Vitest tests, and Vite build to pass.
+- [x] **Step 6: Commit** the catalog and tests with message `feat: add approved HESUMI character domain`.
 
 ### Task 2: Review compatibility boundaries before persistence work
 
@@ -64,10 +64,10 @@
 - Consumes: the pure domain exports from Task 1.
 - Produces: a short compatibility note in `docs/architecture/character-domain-migration.md` identifying legacy shared-pet tables/routes that conflict with the Master Specification and the exact safe migration sequence.
 
-- [ ] **Step 1: Inspect** current D1 migrations and API routes for shared-pet ownership, shared Coins, pair tasks, and any user/account identity model.
-- [ ] **Step 2: Document** which existing tables and routes can be reused, which are incompatible, and which require data-preserving migration. Do not drop or rename tables.
-- [ ] **Step 3: Verify** that the note does not introduce new gameplay rules or presume production data exists.
-- [ ] **Step 4: Commit** the compatibility note separately with message `docs: map legacy schema to HESUMI character model`.
+- [x] **Step 1: Inspect** current D1 migrations and API routes for shared-pet ownership, shared Coins, pair tasks, and any user/account identity model.
+- [x] **Step 2: Document** which existing tables and routes can be reused, which are incompatible, and which require data-preserving migration. Do not drop or rename tables.
+- [x] **Step 3: Verify** that the note does not introduce new gameplay rules or presume production data exists.
+- [x] **Step 4: Commit** the compatibility note separately with message `docs: map legacy schema to HESUMI character model`.
 
 ### Deferred until explicit rules are available
 
