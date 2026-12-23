@@ -38,6 +38,32 @@ function makeInvoiceDb() {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("Mini App CORS", () => {
+  it("answers preflight only for explicitly configured frontend origins", async () => {
+    const allowed = await worker.fetch(new Request("https://hesumi-api.test/api/account", {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://hesumi-test.pages.dev",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization,content-type"
+      }
+    }), {
+      WEB_APP_ORIGINS: "https://hesumi-test.pages.dev,https://hesumi.example"
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(allowed.status).toBe(204);
+    expect(allowed.headers.get("access-control-allow-origin")).toBe("https://hesumi-test.pages.dev");
+    expect(allowed.headers.get("access-control-allow-headers")).toContain("authorization");
+
+    const denied = await worker.fetch(new Request("https://hesumi-api.test/api/account", {
+      method: "OPTIONS",
+      headers: { origin: "https://attacker.example" }
+    }), {
+      WEB_APP_ORIGINS: "https://hesumi-test.pages.dev"
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(denied.status).toBe(403);
+  });
+});
+
 describe("POST /api/plus/invoice", () => {
   it("creates a one-time invoice for exactly 200 XTR without enabling recurring billing", async () => {
     const db = makeInvoiceDb();
