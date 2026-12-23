@@ -349,6 +349,20 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     check(db.execute("SELECT COUNT(*) FROM account_coin_ledger WHERE reason = 'plus_monthly_purchase' AND user_id = 1").fetchone()[0] == 2,
           "Each distinct Plus order must have one idempotent Coins ledger entry")
 
+    # A refund revokes only the entitlement purchased by that charge.
+    db.execute(
+        "UPDATE telegram_star_payments SET status = 'refunded', refunded_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = 'charge-1' AND status = 'paid'"
+    )
+    db.execute(
+        "UPDATE account_plus_subscriptions SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = 'charge-1' AND status = 'active'"
+    )
+    check(db.execute("SELECT status FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == "revoked",
+          "A refunded Stars payment must revoke its matching Plus period")
+    check(db.execute("SELECT status FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-2'").fetchone()[0] == "active",
+          "Refunding an older charge must not revoke a later separately paid period")
+    check(db.execute("SELECT status FROM telegram_star_payments WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == "refunded",
+          "Refund history must remain in the payment ledger")
+
     try:
         db.execute(
             """INSERT INTO telegram_star_payments
