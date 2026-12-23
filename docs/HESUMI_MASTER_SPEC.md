@@ -91,3 +91,14 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** сохранять существующую инфраструктуру там, где она совместима; не сохранять и не переносить игровые механики совместного питомца, совместных Coins и парных заданий, если они противоречат этому документу.
 - **УТВЕРЖДЕНО:** никаких секретов, токенов или приватных ключей в Git.
 - **УТВЕРЖДЕНО:** не подключать и не разворачивать платные ресурсы без отдельного согласия. Бесплатные тарифы имеют квоты; не обещать бесплатный безлимит.
+
+
+## 8. Implementation status (technical, not additional game rules)
+
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** the account-owned foundation is introduced additively in D1 migrations `0011` and `0012`; legacy pair-owned tables and rows remain untouched.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** authenticated `GET /api/account` returns the account profile, groups observed by the bot, owned characters, and wallet state.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/account/primary-group` lets an authenticated account select any group already observed for that account; the selection can be changed without a cooldown.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header and registers group/supergroup membership without persisting message content.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function implements the approved stage progression and Coins prices without inventing persistence or starting balances.
+- **ТРЕБУЕТ РЕШЕНИЯ:** exact countable-message definition, base message-to-progress formula, and initial character grant/selection policy remain unresolved; therefore the webhook does not count messages or award progress.
+- **ТРЕБУЕТ РУЧНОГО ДЕЙСТВИЯ:** Cloudflare D1/Worker setup and deployment, secret configuration, BotFather privacy setting, adding the bot to groups, and Telegram webhook registration have not been performed. See `docs/operations/telegram-webhook.md`.
