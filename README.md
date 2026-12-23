@@ -26,6 +26,8 @@ Implemented:
 - Separate Free account counter (5,000/day) and shared Plus primary-group counter (7,500/day when at least one group member has a valid server-side Plus entitlement).
 - Account timezone persistence, first-run device timezone detection, manual timezone editing, and administrator-verified group timezone settings through Telegram Bot API getChatMember.
 - Server-side Plus entitlement lookup with expiry checks and unique payment/idempotency fields; no client-supplied Plus flag is trusted.
+- One-time Telegram Stars checkout: authenticated 200 XTR invoice, pre-checkout validation, verified successful-payment activation, manual 30-day renewal, payment history and Telegram refund handling.
+- Mini App Plus panel with server-derived status, expiry, payment history, checkout feedback and no automatic renewal.
 - Authenticated `GET /api/account` for account profile, observed groups, character collection and wallet state.
 - Authenticated active-character switching and an evolution control in the account UI.
 - Authenticated `PUT /api/account/primary-group` for selecting a group already observed for that account.
@@ -35,7 +37,7 @@ Implemented:
 
 Not implemented yet:
 - Message-to-XP/evolution conversion. Message counts update total/pending message counters only; no XP, Coins, ELO or achievements are granted because the base progress formula remains unapproved.
-- Telegram Stars invoice/checkout, pre-checkout validation, verified payment event processing and subscription renewal. The Plus entitlement table is intentionally empty until a real payment flow is implemented; no fake or manually seeded Plus status is permitted.
+- Live Telegram Stars end-to-end testing against a real test bot and test D1 database. The checkout is implemented in code, but no real payment has yet been verified; do not sell Plus publicly until this test passes.
 - Acquisition methods and prices for the remaining seven characters; no additional grant path is enabled.
 - Wallet initialization and starting Coins. No wallet row or starting balance is invented.
 - Market and item effects. The evolution endpoint is ready but cannot be used until an account has an owned active character and an initialized wallet.
@@ -137,8 +139,10 @@ Migrations live in `database/migrations` and are configured in `apps/api/wrangle
 - `0013_account_blocks.sql`: personal account block list.
 - `0014_character_acquisition_history.sql`: extensible account-owned character acquisition provenance, idempotency keys and one-starter-per-account constraint.
 - `0015_message_counting_timezones_plus.sql`: account/group timezone settings, current Free/Plus usage states, message deduplication and server-owned Plus subscription records.
+- `0016_telegram_stars_checkout.sql`: one-time Stars orders, pre-checkout approvals and unique payment ledger.
+- `0017_telegram_star_single_use_precheckout.sql`: only one approved pre-checkout can consume an invoice order.
 
-Migrations `0011`–`0015` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. The Telegram webhook endpoint and Bot API admin check are implemented in code but not deployed or registered with Telegram. Back up any live database before applying schema changes.
+Migrations `0011`–`0017` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. The Telegram webhook endpoint and Bot API admin check are implemented in code but not deployed or registered with Telegram. Back up any live database before applying schema changes.
 
 ## Current API
 
@@ -153,6 +157,8 @@ Migrations `0011`–`0015` are additive. No legacy tables or rows are deleted or
 | PUT | `/api/characters/active` | Activate a character already owned by the account |
 | POST | `/api/characters/choose-starter` | Grant one free active Egg-stage starter character exactly once |
 | POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
+| POST | `/api/plus/invoice` | Create a one-time 200 XTR / 30-day Plus invoice for the authenticated account |
+| POST | `/api/admin/plus/refund` | Admin-only Telegram Stars refund and local entitlement reconciliation |
 | GET | `/api/security/blocks` | List accounts blocked by the current user |
 | POST | `/api/security/block` | Block an existing account by Telegram ID |
 | POST | `/api/security/unblock` | Remove a block created by the current user |
@@ -196,7 +202,7 @@ GitHub Actions runs the migration validator, dependency audit, TypeScript checks
 ## Next development milestones
 
 1. Approve the base message-to-XP/evolution formula before converting pending message counts into XP or stage progress.
-2. Implement a real Telegram Stars invoice/checkout and verified payment event flow before any Plus subscription can become active.
+2. Test the implemented Telegram Stars flow end-to-end with a Telegram test bot and non-production D1 database before public launch.
 3. Define account XP/level progression, achievements and tasks where rules remain open.
 4. Define acquisition methods for the remaining seven characters without changing the free starter choice.
 5. Build the account-owned Market, inventory and room systems after item categories/effects are finalized.
@@ -213,8 +219,8 @@ Do not claim HESUMI is deployed or launch-ready until the Worker, D1 database, T
 - Webhook counts only Telegram updates actually delivered after the bot joins; it never imports chat history.
 - Set BotFather Privacy Mode to Disabled (or grant the bot administrator rights), then re-add the bot to the group.
 - Ensure the bot is an administrator when group timezone confirmation is needed, because the Worker verifies the requesting user's status with getChatMember.
-- Configure TELEGRAM_WEBHOOK_SECRET and register the HTTPS Worker URL using Telegram setWebhook with allowed_updates containing message.
+- Configure TELEGRAM_WEBHOOK_SECRET and register the HTTPS Worker URL using Telegram setWebhook with allowed_updates containing both message and pre_checkout_query.
 - Choose the primary group in the Mini App. The group timezone must be confirmed by one of that group's Telegram administrators before a Plus pool can count.
 - User timezone is detected once from the Mini App device; the user can edit the IANA identifier in account settings.
-- Plus remains inactive until a verified Telegram Stars payment flow exists. The current schema and lookup are server-side only; no invoice or payment processing is connected.
-- Do not apply migration 0015 to production until a backup and explicit deployment approval exist.
+- Plus becomes active only after a Telegram successful_payment update passes server-side order, account, amount, currency, charge-ID and approved-pre-checkout checks. The code path is implemented but still requires real test-bot verification.
+- Do not apply migrations 0015–0017 to production until a backup and explicit deployment approval exist.
