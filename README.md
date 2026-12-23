@@ -120,6 +120,7 @@ Keep real values out of Git and out of `VITE_*` browser variables.
 - `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call admin endpoints.
 - `TELEGRAM_API_MODE` (optional): `production` by default; set to `test` only for a bot created in Telegram's dedicated test environment.
 - `SUPPORT_CONTACT` (recommended before public sales): support Telegram username or contact text shown by `/paysupport`.
+- `WEB_APP_ORIGINS`: comma-separated exact HTTPS origins of the deployed Mini App frontend; required for browser CORS when Pages and Worker use different domains.
 
 For deployed Workers, configure secrets interactively with Wrangler after signing into the intended Cloudflare account:
 
