@@ -116,6 +116,42 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
   return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
 }
 
+async function handleSelectActiveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { characterInstanceId?: unknown };
+  try {
+    body = await request.json() as { characterInstanceId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.characterInstanceId !== "string" || body.characterInstanceId.length < 1 || body.characterInstanceId.length > 64) {
+    return json({ error: "Invalid character instance ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const character = await env.DB.prepare(
+    "SELECT id, is_active FROM account_characters WHERE id = ? AND user_id = ?"
+  ).bind(body.characterInstanceId, user.id).first<{ id: string; is_active: number }>();
+  if (!character) return json({ error: "Character not found in this account's collection" }, 404);
+  if (character.is_active === 1) return json({ updated: false, activeCharacterId: character.id });
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE account_characters SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND is_active = 1"
+    ).bind(user.id),
+    env.DB.prepare(
+      "UPDATE account_characters SET is_active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?"
+    ).bind(character.id, user.id)
+  ]);
+  if ((results[1] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Could not activate this character" }, 500);
+  }
+  return json({ updated: true, activeCharacterId: character.id });
+}
+
 async function handleEvolveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
   let body: { characterInstanceId?: unknown; idempotencyKey?: unknown };
   try {
@@ -1042,7 +1078,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -1072,6 +1108,7 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/api/account") return handleAccountOverview(env, session);
       if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/characters/active") return handleSelectActiveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
