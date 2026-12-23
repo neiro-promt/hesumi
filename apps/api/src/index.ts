@@ -470,7 +470,7 @@ async function handleCreatePlusInvoice(env: Env, session: Session): Promise<Resp
       title: "HESUMI Plus — 30 дней",
       description: "Доступ к функциям HESUMI Plus на 30 дней. Разовая оплата, автоматическое продление отключено.",
       payload,
-      currency: "XTR",
+      currency: PLUS_CURRENCY,
       prices: [{ label: "HESUMI Plus · 30 дней", amount: PLUS_PRICE_STARS }]
     });
   } catch {
