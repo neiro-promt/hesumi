@@ -288,6 +288,57 @@ describe("Telegram Stars payment webhook", () => {
     expect(fake.batches).toHaveLength(1);
   });
 
+  it("does not report a Telegram refund as complete when local D1 reconciliation fails", async () => {
+    const token = await makeSession("123456789");
+    const statements: string[] = [];
+    const db = {
+      prepare(query: string) {
+        statements.push(query);
+        return {
+          bind(..._values: unknown[]) { return this; },
+          async first<T>() {
+            if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+            if (query.includes("SELECT p.id, p.user_id, u.telegram_id FROM telegram_star_payments")) {
+              return { id: "payment-1", user_id: 42, telegram_id: "123456789" } as T;
+            }
+            if (query.includes("SELECT id, user_id FROM telegram_star_payments")) {
+              return { id: "payment-1", user_id: 42 } as T;
+            }
+            return null;
+          },
+          async run() { return { meta: { changes: 1 } }; }
+        };
+      },
+      async batch() { throw new Error("simulated D1 outage"); }
+    };
+    const telegramCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      telegramCalls.push(String(input));
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }));
+
+    const response = await worker.fetch(new Request("https://hesumi.test/api/admin/plus/refund", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ telegramPaymentChargeId: "telegram-charge-123" })
+    }), {
+      DB: db,
+      SESSION_SECRET: SECRET,
+      BOT_TOKEN: "test-bot-token",
+      ADMIN_TELEGRAM_IDS: "123456789"
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+
+    expect(telegramCalls[0]).toContain("/refundStarPayment");
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining("local payment ledger") });
+  });
+
   it("rejects a payment event when the Telegram payer does not own the order", async () => {
     const fake = makePaymentDb();
     const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
