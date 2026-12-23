@@ -272,7 +272,13 @@ async function handleChooseStarterCharacter(request: Request, env: Env, session:
     const racedStarter = await readStarter();
     const racedResponse = await respondWithExisting(racedStarter);
     if (racedResponse) return racedResponse;
-    return json({ error: "Could not safely create the starter character. Please retry." }, 409);
+    const racedCharacter = await env.DB.prepare(
+      "SELECT id FROM account_characters WHERE user_id = ? LIMIT 1"
+    ).bind(user.id).first<{ id: string }>();
+    if (racedCharacter) {
+      return json({ error: "A character already exists in this account; the starter selection was not changed" }, 409);
+    }
+    return json({ error: "Could not safely save the starter character. Please retry." }, 500);
   }
 
   if ((results[0] as D1Change)?.meta?.changes !== 1 || (results[1] as D1Change)?.meta?.changes !== 1) {
