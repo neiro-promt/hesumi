@@ -116,6 +116,87 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
   return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
 }
 
+async function handleListAccountBlocks(env: Env, session: Session): Promise<Response> {
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const rows = await env.DB.prepare(
+    "SELECT u.telegram_id, u.first_name, u.username, b.created_at FROM account_blocks b JOIN users u ON u.id = b.blocked_user_id WHERE b.blocker_user_id = ? ORDER BY b.created_at DESC, u.telegram_id"
+  ).bind(user.id).all<{
+    telegram_id: string;
+    first_name: string;
+    username: string | null;
+    created_at: string;
+  }>();
+  return json({
+    blocks: rows.results.map((row) => ({
+      telegramId: row.telegram_id,
+      firstName: row.first_name,
+      username: row.username,
+      createdAt: row.created_at
+    }))
+  });
+}
+
+async function handleBlockAccount(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { telegramId?: unknown };
+  try {
+    body = await request.json() as { telegramId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.telegramId !== "string" || !/^\\d{1,20}$/.test(body.telegramId)) {
+    return json({ error: "Invalid Telegram ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const target = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(body.telegramId).first<{ id: number }>();
+  if (!target) return json({ error: "Account not found" }, 404);
+  if (target.id === user.id) return json({ error: "You cannot block your own account" }, 400);
+
+  const result = await env.DB.prepare(
+    "INSERT OR IGNORE INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (?, ?)"
+  ).bind(user.id, target.id).run();
+  return json({
+    blocked: true,
+    alreadyBlocked: (result.meta?.changes ?? 0) === 0
+  });
+}
+
+async function handleUnblockAccount(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { telegramId?: unknown };
+  try {
+    body = await request.json() as { telegramId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.telegramId !== "string" || !/^\\d{1,20}$/.test(body.telegramId)) {
+    return json({ error: "Invalid Telegram ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const target = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(body.telegramId).first<{ id: number }>();
+  if (!target) return json({ error: "Account not found" }, 404);
+  if (target.id === user.id) return json({ error: "You cannot unblock your own account" }, 400);
+
+  const result = await env.DB.prepare(
+    "DELETE FROM account_blocks WHERE blocker_user_id = ? AND blocked_user_id = ?"
+  ).bind(user.id, target.id).run();
+  return json({ unblocked: (result.meta?.changes ?? 0) === 1 });
+}
+
 async function handleSelectActiveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
   let body: { characterInstanceId?: unknown };
   try {
@@ -1078,7 +1159,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -1107,6 +1188,9 @@ export default {
         return json({ error: "Not found" }, 404);
       }
       if (request.method === "GET" && url.pathname === "/api/account") return handleAccountOverview(env, session);
+      if (request.method === "GET" && url.pathname === "/api/security/blocks") return handleListAccountBlocks(env, session);
+      if (request.method === "POST" && url.pathname === "/api/security/block") return handleBlockAccount(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/security/unblock") return handleUnblockAccount(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/characters/active") return handleSelectActiveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
