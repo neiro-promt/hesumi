@@ -24,7 +24,7 @@
 
 ## Latest confirmed verification
 
-GitHub Actions run [CI #211](https://github.com/neiro-promt/hesumi/actions/runs/51369717632) completed successfully:
+GitHub Actions run [51369717632](https://github.com/neiro-promt/hesumi/actions/runs/51369717632) completed successfully:
 
 - TypeScript: passed.
 - Vitest: 72/72 tests passed.
@@ -37,14 +37,13 @@ GitHub Actions run [CI #211](https://github.com/neiro-promt/hesumi/actions/runs/
 1. **Message progress:** countable-message definition and base message-to-progress formula are unresolved. The webhook registers groups only; it does not count messages or award progress.
 2. **First character:** initial character grant/selection policy is unresolved. The account does not receive a character automatically.
 3. **Starting Coins:** wallet initialization and starting balance are unresolved. No wallet row or balance is invented.
-4. **Multiplier:** duplicate/reselected character handling and the multiplier cap behavior remain open.
 5. **Plus:** final price and payment provider are unresolved. No payments or paid services are connected.
 6. **Social/gameplay:** friend discovery rules, shared room behavior, full game mode list, XP/level formula, achievements/tasks, ELO formula and item categories/effects remain incomplete in the Master Spec.
 7. **Visual assets:** exact HEX tokens, final character sprites and five-stage artwork remain open. Current emoji are placeholders; CSS colors are provisional values in the approved pastel direction.
 
 ## Manual launch blockers
 
-- Cloudflare account access, actual D1 database ID, Worker secrets and deployment.
+- Cloudflare authentication/credentials, actual D1 database ID, Worker secrets and deployment.
 - BotFather privacy-mode configuration, adding the bot to target groups and registering the HTTPS webhook.
 - Production D1 migrations must be applied only after reviewing the target database and taking a backup.
 
