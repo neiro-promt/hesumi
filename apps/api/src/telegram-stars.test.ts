@@ -82,6 +82,30 @@ describe("POST /api/plus/invoice", () => {
     expect(db.writes.some((write) => write.query.includes("UPDATE telegram_star_orders SET invoice_url"))).toBe(true);
   });
 
+  it("routes Telegram API calls through the dedicated test environment when configured", async () => {
+    const db = makeInvoiceDb();
+    const token = await makeSession("123456789");
+    let requestedUrl = "";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      requestedUrl = String(input);
+      return new Response(JSON.stringify({ ok: true, result: "https://t.me/$test-invoice" }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }));
+    const response = await worker.fetch(new Request("https://hesumi.test/api/plus/invoice", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token }
+    }), {
+      DB: db,
+      SESSION_SECRET: SECRET,
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_API_MODE: "test"
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(201);
+    expect(requestedUrl).toContain("/bottest-bot-token/test/createInvoiceLink");
+  });
+
   it("does not create an invoice without an authenticated session", async () => {
     const db = makeInvoiceDb();
     const response = await worker.fetch(new Request("https://hesumi.test/api/plus/invoice", { method: "POST" }), {
@@ -337,6 +361,41 @@ describe("Telegram Stars payment webhook", () => {
     expect(telegramCalls[0]).toContain("/refundStarPayment");
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining("local payment ledger") });
+  });
+
+  it("answers the Telegram /paysupport command with the configured support contact", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>
+      });
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }));
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({
+        update_id: 90006,
+        message: {
+          from: { id: 123456789, is_bot: false },
+          chat: { id: 123456789, type: "private" },
+          text: "/paysupport@hesumi_test_bot"
+        }
+      })
+    }), {
+      DB: {},
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret,
+      SUPPORT_CONTACT: "@hesumi_support"
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(200);
+    expect(calls[0].url).toContain("/sendMessage");
+    expect(calls[0].body).toMatchObject({ chat_id: 123456789 });
+    expect(calls[0].body.text).toContain("@hesumi_support");
   });
 
   it("rejects a payment event when the Telegram payer does not own the order", async () => {
