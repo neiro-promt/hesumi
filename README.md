@@ -14,7 +14,7 @@ Implemented:
 - Account-owned D1 schema for profile data, character collection, wallet/ledger, daily message usage and Telegram update deduplication.
 - One-active-character-per-account database constraint.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
-- Pure, tested evolution decision logic.
+- Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
 - Authenticated `GET /api/account` for account profile, observed groups, character collection and wallet state.
 - Authenticated `PUT /api/account/primary-group` for selecting a group already observed for that account.
 - Secret-protected Telegram webhook that registers users and group membership without storing message content.
@@ -25,7 +25,7 @@ Not implemented yet:
 - Message counting, daily cap enforcement and message-to-progress conversion. The exact definition of a countable message and the base progress formula remain unresolved in the Master Spec.
 - Initial character grant/selection policy. No character is automatically assigned.
 - Wallet initialization and starting Coins. No wallet row or starting balance is invented.
-- Evolution persistence/API transaction, Market, item effects, Plus entitlements or payment processing.
+- Market, item effects, Plus entitlements or payment processing. The evolution endpoint is ready but cannot be used until an account has an owned active character and an initialized wallet.
 - Friends, shared rooms, multiplayer, matchmaking and ELO under the new account model.
 - Production Cloudflare deployment, production D1 migrations and Telegram webhook registration.
 
@@ -129,6 +129,7 @@ Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted 
 | POST | `/api/auth/telegram` | Verify Telegram initData, create the account profile if needed and issue a session |
 | GET | `/api/account` | Read the authenticated account, known groups, character collection and wallet state |
 | PUT | `/api/account/primary-group` | Select a group already observed for the authenticated account |
+| POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
 | POST | `/api/telegram/webhook` | Validate Telegram webhook secret and register group membership |
 
 The webhook currently accepts group/supergroup `message` updates only. It registers the sender and group, stores Telegram update IDs for deduplication, and does not persist message text or media. A daily Cron Trigger removes update IDs older than two days. The webhook does not count messages or award progress yet.
@@ -162,9 +163,8 @@ GitHub Actions runs the migration validator, dependency audit, TypeScript checks
 ## Next development milestones
 
 1. Finalize the countable-message definition and base message-to-progress formula before enabling progress awards.
-2. Finalize the initial character grant/selection policy.
-3. Implement account-owned evolution transactions with atomic Coins deduction.
-4. Implement message progress, daily limits and Plus entitlement checks.
+2. Finalize the initial character grant/selection policy and wallet initialization rules.
+3. Implement message progress, daily limits and Plus entitlement checks.
 5. Build the account-owned Market, inventory and room systems after item categories/effects are finalized.
 6. Implement friends, rooms and multiplayer; add ELO only after the remaining rating rules are finalized.
 7. Finish pixel-art character sprites, five-stage artwork and scene assets. Current character emoji are temporary UI placeholders, not final approved sprites.
