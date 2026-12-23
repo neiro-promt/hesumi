@@ -24,7 +24,7 @@ async function makeSession(telegramId: string): Promise<string> {
   return payload + "." + hex;
 }
 
-function makeDb() {
+function makeDb(acquisitions: Array<{ character_instance_id: string; character_id: string; source: string; source_reference: string | null; acquired_at: string }> = []) {
   const account = {
     id: 7,
     telegram_id: "123456789",
@@ -64,7 +64,7 @@ function makeDb() {
         },
         async all<T>() {
           if (query.includes("FROM account_characters")) return { results: characters as T[] };
-          if (query.includes("FROM account_character_acquisitions")) return { results: [] as T[] };
+          if (query.includes("FROM account_character_acquisitions")) return { results: acquisitions as T[] };
           if (query.includes("FROM telegram_group_memberships")) return { results: groups as T[] };
           if (query.includes("FROM account_blocks")) return { results: blocks as T[] };
           return { results: [] as T[] };
@@ -135,6 +135,39 @@ describe("GET /api/account", () => {
         }
       ],
       wallet: { balance: 125 }
+    });
+  });
+
+  it("returns the account-owned character acquisition history", async () => {
+    const token = await makeSession("123456789");
+    const db = makeDb([{
+      character_instance_id: "char-1",
+      character_id: "kitten",
+      source: "starter_selection",
+      source_reference: null,
+      acquired_at: "2026-12-23 12:00:00"
+    }]);
+    const env = {
+      DB: db,
+      SESSION_SECRET: SECRET
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/account", {
+        headers: { authorization: "Bearer " + token }
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      characterAcquisitions: [{
+        characterInstanceId: "char-1",
+        characterId: "kitten",
+        source: "starter_selection",
+        sourceReference: null,
+        acquiredAt: "2026-12-23 12:00:00"
+      }]
     });
   });
 
@@ -1183,6 +1216,33 @@ describe("POST /api/characters/choose-starter", () => {
     expect(fake.characters[0].character_id).toBe("kitten");
     expect(fake.acquisitions).toHaveLength(1);
     expect(fake.batchCalls).toBe(1);
+  });
+
+  it("serializes concurrent requests for the same starter without duplicating ownership", async () => {
+    const fake = makeStarterDb();
+    const [first, second] = await Promise.all([
+      requestStarter("123456789", "kitten", fake),
+      requestStarter("123456789", "kitten", fake)
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([200, 201]);
+    expect(fake.characters).toHaveLength(1);
+    expect(fake.acquisitions).toHaveLength(1);
+    expect(fake.batchCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("allows only one winner when two different starter choices race", async () => {
+    const fake = makeStarterDb();
+    const [first, second] = await Promise.all([
+      requestStarter("123456789", "kitten", fake),
+      requestStarter("123456789", "dragon", fake)
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    expect(fake.characters).toHaveLength(1);
+    expect(fake.acquisitions).toHaveLength(1);
+    expect(fake.characters[0].is_active).toBe(1);
+    expect(fake.characters[0].stage).toBe("egg");
   });
 
   it("rejects an account that already owns a character without starter history", async () => {
