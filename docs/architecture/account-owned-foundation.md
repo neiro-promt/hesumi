@@ -1,0 +1,53 @@
+# Account-owned foundation implementation
+
+## Scope
+
+This milestone introduces the first additive data/API layer for HESUMI's account-owned model. It does not reinterpret or migrate legacy pair-owned data.
+
+## Additive D1 schema
+
+- `account_profiles`: one row per Telegram account; primary group selection and account-level message counters.
+- `account_characters`: account-owned character collection; only approved character IDs and five approved stages are accepted. A partial unique index prevents more than one active character per account. No character is automatically granted.
+- `account_coin_wallets` and `account_coin_ledger`: account-owned wallet/ledger. Wallet rows are not seeded and have no implicit starting balance.
+- `account_daily_message_usage`: account/date-scoped daily counted-message totals.
+- `telegram_processed_updates`: unique Telegram update IDs for idempotent processing.
+- `telegram_group_memberships`: groups observed for an individual Telegram account.
+
+Migrations `0011_account_owned_foundation.sql` and `0012_telegram_group_memberships.sql` are additive. Existing pair tables and rows remain untouched.
+
+## API
+
+### `GET /api/account`
+
+Returns the authenticated account profile, known groups, owned character collection, and wallet state. If no wallet row exists, `wallet` is `null`; the API does not invent starting Coins.
+
+### `PUT /api/account/primary-group`
+
+Accepts `{"chatId":"-1001234567890"}`. The group must already have been observed for that Telegram account. There is no cooldown on changing the primary group.
+
+### `POST /api/telegram/webhook`
+
+- Requires `X-Telegram-Bot-Api-Secret-Token` matching the Worker secret `TELEGRAM_WEBHOOK_SECRET`.
+- Accepts group/supergroup `message` updates.
+- Registers the sender account and the sender's group membership.
+- Uses unique `update_id` records to identify duplicate deliveries.
+- Does not persist message text, captions, media, or other message content.
+- Ignores private messages and bot senders.
+
+The webhook currently does not increment message counters, award progress, or enforce daily caps. Those behaviors remain disabled until the exact countable-message definition and base message-to-progress formula are approved.
+
+## Evolution domain
+
+`apps/api/src/domain/evolution.ts` provides a pure, side-effect-free decision function for the approved stage prices. It validates the supplied balance and returns the next stage and remaining balance; persistence code must re-check ownership and funds atomically before a transaction.
+
+## Intentionally not implemented yet
+
+- Automatic initial character grant/selection: ownership/onboarding policy is not yet specified.
+- Starting Coins and wallet creation policy.
+- Message countability, progress formula, and daily cap enforcement.
+- Plus entitlements and payment processing.
+- Production D1 migrations, Worker deployment, and Telegram webhook registration.
+
+## Verification
+
+The CI migration validator runs all SQL migrations against an in-memory SQLite database and checks account isolation, character active-state uniqueness, wallet non-negativity, per-day usage, unique update IDs, group membership, and foreign keys. API tests cover authenticated account reads, absent wallet behavior, primary group selection, webhook secret validation, duplicate updates, group registration, and private-message ignoring.
