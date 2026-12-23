@@ -105,6 +105,7 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** additive migration `0014_character_acquisition_history.sql` stores account-owned acquisition provenance with unique idempotency keys and a one-starter-per-account constraint; future source types can be added without implementing them now.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `GET /api/account` returns acquisition history; the Mini App displays all eight free starter options only when the server reports an empty collection and no starter-acquisition record.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `CharacterSprite` renders eight individual crisp-edge vector silhouettes with stage-aware visuals for Яйцо, Малыш, Ребёнок, Подросток and Взрослый; each character has its own idle-motion animation in the Mini App.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** each character has an individual greeting interaction in the Mini App. Greetings are cosmetic only and do not award XP, Coins or message progress.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/characters/active` switches the active character only among characters already owned by the account.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header and registers group/supergroup membership without persisting message content.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function and authenticated `POST /api/characters/evolve` implement the approved stage progression and Coins prices with an idempotent account-owned ledger/wallet/stage transaction.
