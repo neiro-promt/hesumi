@@ -117,7 +117,9 @@ Keep real values out of Git and out of `VITE_*` browser variables.
 - `BOT_TOKEN`: Telegram bot token from BotFather.
 - `SESSION_SECRET`: at least 32 random bytes for signed API sessions.
 - `TELEGRAM_WEBHOOK_SECRET`: at least 32 random bytes used to validate Telegram's webhook header.
-- `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call legacy admin endpoints.
+- `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call admin endpoints.
+- `TELEGRAM_API_MODE` (optional): `production` by default; set to `test` only for a bot created in Telegram's dedicated test environment.
+- `SUPPORT_CONTACT` (recommended before public sales): support Telegram username or contact text shown by `/paysupport`.
 
 For deployed Workers, configure secrets interactively with Wrangler after signing into the intended Cloudflare account:
 
@@ -140,6 +142,7 @@ Migrations live in `database/migrations` and are configured in `apps/api/wrangle
 - `0014_character_acquisition_history.sql`: extensible account-owned character acquisition provenance, idempotency keys and one-starter-per-account constraint.
 - `0015_message_counting_timezones_plus.sql`: account/group timezone settings, current Free/Plus usage states, message deduplication and server-owned Plus subscription records.
 - `0016_telegram_stars_checkout.sql`: one-time Stars orders, pre-checkout approvals and unique payment ledger.
+- `0017_telegram_star_single_use_precheckout.sql`: at most one approved pre-checkout per invoice order.
 - `0017_telegram_star_single_use_precheckout.sql`: only one approved pre-checkout can consume an invoice order.
 
 Migrations `0011`–`0017` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. The Telegram webhook endpoint and Bot API admin check are implemented in code but not deployed or registered with Telegram. Back up any live database before applying schema changes.
