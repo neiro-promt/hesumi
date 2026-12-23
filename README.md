@@ -16,6 +16,7 @@ Implemented:
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
 - Authenticated `GET /api/account` for account profile, observed groups, character collection and wallet state.
+- Authenticated active-character switching and an evolution control in the account UI.
 - Authenticated `PUT /api/account/primary-group` for selecting a group already observed for that account.
 - Secret-protected Telegram webhook that registers users and group membership without storing message content.
 - Daily scheduled cleanup of Telegram update IDs older than two days.
@@ -129,6 +130,7 @@ Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted 
 | POST | `/api/auth/telegram` | Verify Telegram initData, create the account profile if needed and issue a session |
 | GET | `/api/account` | Read the authenticated account, known groups, character collection and wallet state |
 | PUT | `/api/account/primary-group` | Select a group already observed for the authenticated account |
+| PUT | `/api/characters/active` | Activate a character already owned by the account |
 | POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
 | POST | `/api/telegram/webhook` | Validate Telegram webhook secret and register group membership |
 
