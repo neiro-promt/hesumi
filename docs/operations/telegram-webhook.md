@@ -39,8 +39,9 @@ Never paste these values into a chat, source file, GitHub issue, or commit.
 ## BotFather and group setup
 
 1. Open BotFather and select the HESUMI bot.
-2. Run /setprivacy, select the bot and choose Disable so it can receive ordinary group messages. Alternatively, grant the bot administrator rights. After changing Privacy Mode, remove and re-add the bot to the group.
-3. Add the bot to each group where HESUMI should count messages.
+2. Run `/setcommands` and add `paysupport - Вопросы по оплате HESUMI Plus` so users can discover the payment-support command.
+3. Run `/setprivacy`, select the bot and choose Disable so it can receive ordinary group messages. Alternatively, grant the bot administrator rights. After changing Privacy Mode, remove and re-add the bot to the group.
+4. Add the bot to each group where HESUMI should count messages.
 4. For group timezone configuration, the bot must be an administrator so Telegram getChatMember can reliably verify the requesting user's status.
 5. The bot must be deployed and reachable over HTTPS before setting the webhook.
 
