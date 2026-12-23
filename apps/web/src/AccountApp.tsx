@@ -324,7 +324,7 @@ export default function AccountApp() {
       const result = await response.json() as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "Не удалось выбрать основную группу.");
       await loadAccount(token);
-      setMessage("Основная группа обновлена. Теперь её сообщения будут использоваться для прогресса, когда подсчёт будет включён.");
+      setMessage("Основная группа обновлена. Новые сообщения из неё могут засчитываться, если Telegram доставляет их боту.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось обновить основную группу.");
     } finally {
