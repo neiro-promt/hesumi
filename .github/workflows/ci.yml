@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
+      - name: Pin npm to a compatible release\n        run: |\n          npm install --global npm@10.8.2\n          npm --version\n      - run: npm install
       - name: Dependency audit summary
         run: |
           npm audit --json > npm-audit.json || true
