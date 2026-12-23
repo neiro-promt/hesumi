@@ -494,6 +494,110 @@ describe("PUT /api/account/primary-group", () => {
 });
 
 
+describe("timezone settings API", () => {
+  function makeTimezoneDb() {
+    const statements: Array<{ query: string; values: unknown[] }> = [];
+    const db = {
+      prepare(query: string) {
+        const statement = {
+          query,
+          values: [] as unknown[],
+          bind(...values: unknown[]) { this.values = values; return this; },
+          async first<T>() {
+            if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+            if (query.includes("SELECT id FROM users")) return { id: 7 } as T;
+            if (query.includes("SELECT 1 AS member")) return { member: 1 } as T;
+            return null;
+          }
+        };
+        return statement;
+      },
+      async batch(items: unknown[]) {
+        statements.push(...(items as typeof statements));
+        return items.map(() => ({ meta: { changes: 1 } }));
+      }
+    };
+    return { db, statements };
+  }
+
+  it("persists a validated account timezone without resetting the current counter", async () => {
+    const token = await makeSession("123456789");
+    const fake = makeTimezoneDb();
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/account/timezone", {
+      method: "PUT",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ timeZone: "Europe/Amsterdam" })
+    }), env);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ updated: true, timeZone: "Europe/Amsterdam" });
+    expect(fake.statements[0].query).toContain("time_zone_set_at = CURRENT_TIMESTAMP");
+    expect(fake.statements[1].query).toContain("reset_at_ms = ?");
+    expect(fake.statements[1].query).not.toContain("counted_messages = 0");
+  });
+
+  it("rejects an invalid account timezone", async () => {
+    const token = await makeSession("123456789");
+    const fake = makeTimezoneDb();
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/account/timezone", {
+      method: "PUT",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ timeZone: "Mars/Olympus" })
+    }), env);
+    expect(response.status).toBe(400);
+    expect(fake.statements).toHaveLength(0);
+  });
+
+  it("allows only a Telegram-verified group administrator to set the group timezone", async () => {
+    const token = await makeSession("123456789");
+    const fake = makeTimezoneDb();
+    const env = { DB: fake.db, SESSION_SECRET: SECRET, BOT_TOKEN: "test-bot-token" } as unknown as Parameters<typeof worker.fetch>[1];
+    const originalFetch = globalThis.fetch;
+    let requested = "";
+    globalThis.fetch = async (input) => {
+      requested = String(input);
+      return new Response(JSON.stringify({ ok: true, result: { status: "administrator" } }), { status: 200 });
+    };
+    try {
+      const response = await worker.fetch(new Request("https://hesumi.test/api/groups/timezone", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "-1001234567890", timeZone: "Europe/Amsterdam" })
+      }), env);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        updated: true, chatId: "-1001234567890", timeZone: "Europe/Amsterdam", confirmedByTelegramAdmin: true
+      });
+      expect(requested).toContain("/getChatMember?");
+      expect(requested).toContain("user_id=123456789");
+      expect(fake.statements[0].query).toContain("telegram_group_settings");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("rejects an ordinary group member without writing group settings", async () => {
+    const token = await makeSession("123456789");
+    const fake = makeTimezoneDb();
+    const env = { DB: fake.db, SESSION_SECRET: SECRET, BOT_TOKEN: "test-bot-token" } as unknown as Parameters<typeof worker.fetch>[1];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, result: { status: "member" } }), { status: 200 });
+    try {
+      const response = await worker.fetch(new Request("https://hesumi.test/api/groups/timezone", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "-1001234567890", timeZone: "Europe/Amsterdam" })
+      }), env);
+      expect(response.status).toBe(403);
+      expect(fake.statements).toHaveLength(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+
 describe("scheduled Telegram webhook maintenance", () => {
   it("removes deduplication records older than two days", async () => {
     const queries: string[] = [];
