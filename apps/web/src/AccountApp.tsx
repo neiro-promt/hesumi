@@ -25,9 +25,16 @@ type Group = {
   lastSeenAt: string;
   isPrimary: boolean;
 };
+type BlockedAccount = {
+  telegramId: string;
+  firstName: string;
+  username: string | null;
+  createdAt: string;
+};
 type AccountData = {
   account: Account;
   groups: Group[];
+  blocks: BlockedAccount[];
   characters: Character[];
   wallet: { balance: number } | null;
 };
@@ -77,6 +84,7 @@ export default function AccountApp() {
   const [token, setToken] = useState<string | null>(null);
   const [message, setMessage] = useState("Подключаем твой мир HESUMI…");
   const [busy, setBusy] = useState(false);
+  const [blockInput, setBlockInput] = useState("");
 
   const loadAccount = useCallback(async (sessionToken: string) => {
     const data = await fetchAccount(sessionToken);
@@ -230,6 +238,50 @@ export default function AccountApp() {
     }
   };
 
+  const blockAccount = async () => {
+    if (!token || !/^\\d{1,20}$/.test(blockInput.trim())) {
+      setMessage("Введи числовой Telegram ID.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/security/block`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: blockInput.trim() })
+      });
+      const result = await response.json() as { error?: string; alreadyBlocked?: boolean };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось заблокировать аккаунт.");
+      setBlockInput("");
+      await loadAccount(token);
+      setMessage(result.alreadyBlocked ? "Этот аккаунт уже находится в блок-листе." : "Аккаунт добавлен в блок-лист.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось заблокировать аккаунт.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unblockAccount = async (telegramId: string) => {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/security/unblock`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось снять блокировку.");
+      await loadAccount(token);
+      setMessage("Блокировка снята.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось снять блокировку.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const account = accountData?.account;
 
   return (
@@ -366,6 +418,43 @@ export default function AccountApp() {
                 <span className="catalog-chip" key={id} title={meta.trait}><i>{meta.emoji}</i>{meta.name}</span>
               ))}
             </div>
+          </section>
+
+          <section className="panel security-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">ТВОЯ БЕЗОПАСНОСТЬ</p><h2>Блок-лист</h2></div>
+              <span className="heading-stamp">02</span>
+            </div>
+            <p className="panel-copy">Добавляй аккаунты по числовому Telegram ID. Заблокированные пользователи будут исключаться из будущих случайных подборов и взаимных приглашений.</p>
+            <div className="block-form">
+              <label className="field-label" htmlFor="block-telegram-id">Telegram ID пользователя</label>
+              <input
+                id="block-telegram-id"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]{1,20}"
+                maxLength={20}
+                value={blockInput}
+                onChange={(event) => setBlockInput(event.target.value.replace(/[^0-9]/g, ""))}
+                placeholder="Например, 123456789"
+                disabled={busy}
+              />
+              <button className="block-button" disabled={busy || blockInput.length < 1} onClick={() => void blockAccount()}>
+                ДОБАВИТЬ В БЛОК-ЛИСТ
+              </button>
+            </div>
+            {accountData.blocks.length > 0 ? (
+              <div className="block-list">
+                {accountData.blocks.map((blocked) => (
+                  <div className="block-row" key={blocked.telegramId}>
+                    <div><strong>{blocked.firstName}</strong><small>{blocked.username ? `@${blocked.username}` : blocked.telegramId}</small></div>
+                    <button disabled={busy} onClick={() => void unblockAccount(blocked.telegramId)}>РАЗБЛОКИРОВАТЬ</button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="helper-text">В блок-листе пока никого нет.</p>
+            )}
           </section>
 
           <section className="panel account-panel">
