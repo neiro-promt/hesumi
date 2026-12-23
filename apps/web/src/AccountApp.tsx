@@ -1,0 +1,312 @@
+import { useCallback, useEffect, useState } from "react";
+import WebApp from "@twa-dev/sdk";
+
+type ApiStatus = "checking" | "ready" | "unavailable";
+type Account = {
+  telegramId: string;
+  firstName: string;
+  username: string | null;
+  createdAt: string;
+  primaryGroupId: string | null;
+  totalCountedMessages: number;
+  pendingMessages: number;
+};
+type Character = {
+  id: string;
+  characterId: string;
+  stage: "egg" | "baby" | "child" | "teen" | "adult";
+  isActive: boolean;
+  createdAt: string;
+};
+type Group = {
+  chatId: string;
+  title: string | null;
+  type: "group" | "supergroup";
+  lastSeenAt: string;
+  isPrimary: boolean;
+};
+type AccountData = {
+  account: Account;
+  groups: Group[];
+  characters: Character[];
+  wallet: { balance: number } | null;
+};
+
+const apiBase = import.meta.env.VITE_API_BASE_URL ?? "";
+
+const characterMeta: Record<string, { name: string; trait: string; emoji: string }> = {
+  kitten: { name: "Котёнок", trait: "Любопытный", emoji: "🐱" },
+  dog: { name: "Собачка", trait: "Преданная", emoji: "🐶" },
+  rabbit: { name: "Заяц", trait: "Застенчивый", emoji: "🐰" },
+  dragon: { name: "Дракончик", trait: "Смелый", emoji: "🐉" },
+  slime: { name: "Слайм", trait: "Игривый", emoji: "🫧" },
+  panda: { name: "Панда", trait: "Спокойная", emoji: "🐼" },
+  ghost: { name: "Призрак", trait: "Озорной", emoji: "👻" },
+  turtle: { name: "Черепаха", trait: "Мудрая", emoji: "🐢" }
+};
+
+const stageLabels: Record<Character["stage"], string> = {
+  egg: "Яйцо",
+  baby: "Малыш",
+  child: "Ребёнок",
+  teen: "Подросток",
+  adult: "Взрослый"
+};
+
+async function fetchAccount(sessionToken: string): Promise<AccountData> {
+  const response = await fetch(`${apiBase}/api/account`, {
+    headers: { authorization: `Bearer ${sessionToken}` }
+  });
+  if (!response.ok) throw new Error(response.status === 404
+    ? "Профиль аккаунта пока не найден."
+    : "Не удалось загрузить аккаунт. Проверь подключение сервера и миграции.");
+  return response.json() as Promise<AccountData>;
+}
+
+export default function AccountApp() {
+  const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const [accountData, setAccountData] = useState<AccountData | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [message, setMessage] = useState("Подключаем твой мир HESUMI…");
+  const [busy, setBusy] = useState(false);
+
+  const loadAccount = useCallback(async (sessionToken: string) => {
+    const data = await fetchAccount(sessionToken);
+    setAccountData(data);
+    return data;
+  }, []);
+
+  const authenticate = useCallback(async () => {
+    const initData = WebApp.initData;
+    if (!initData) {
+      setMessage("Открой HESUMI внутри Telegram, чтобы войти в свой аккаунт.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/auth/telegram`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ initData })
+      });
+      if (!response.ok) throw new Error("Telegram authentication failed");
+      const data = await response.json() as { token: string; user: { firstName: string } };
+      setToken(data.token);
+      try {
+        sessionStorage.setItem("hesumi_session", data.token);
+        sessionStorage.setItem("hesumi_first_name", data.user.firstName);
+      } catch {
+        // The current in-memory session remains usable.
+      }
+      await loadAccount(data.token);
+      setMessage(`Рады видеть тебя, ${data.user.firstName}!`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось войти в HESUMI.");
+    } finally {
+      setBusy(false);
+    }
+  }, [loadAccount]);
+
+  useEffect(() => {
+    let mounted = true;
+    const bootstrap = async () => {
+      try {
+        const health = await fetch(`${apiBase}/api/health`);
+        if (!health.ok) throw new Error("API unavailable");
+        if (mounted) setApiStatus("ready");
+      } catch {
+        if (mounted) {
+          setApiStatus("unavailable");
+          setMessage("Сервер HESUMI пока не подключён.");
+        }
+        return;
+      }
+
+      let savedToken: string | null = null;
+      let savedName = "";
+      try {
+        savedToken = sessionStorage.getItem("hesumi_session");
+        savedName = sessionStorage.getItem("hesumi_first_name") ?? "";
+      } catch {
+        savedToken = null;
+      }
+
+      if (savedToken) {
+        try {
+          setToken(savedToken);
+          await loadAccount(savedToken);
+          if (mounted) setMessage(savedName ? `С возвращением, ${savedName}!` : "С возвращением в HESUMI!");
+          return;
+        } catch {
+          try {
+            sessionStorage.removeItem("hesumi_session");
+            sessionStorage.removeItem("hesumi_first_name");
+          } catch {
+            // Ignore storage failures and request a fresh Telegram session.
+          }
+          setToken(null);
+          setAccountData(null);
+        }
+      }
+
+      if (WebApp.initData) await authenticate();
+      else if (mounted) setMessage("Открой HESUMI внутри Telegram, чтобы войти в свой аккаунт.");
+    };
+
+    WebApp.ready();
+    WebApp.expand();
+    void bootstrap();
+    return () => { mounted = false; };
+  }, [authenticate, loadAccount]);
+
+  const choosePrimaryGroup = async (chatId: string) => {
+    if (!token || !chatId) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/account/primary-group`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ chatId })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось выбрать основную группу.");
+      await loadAccount(token);
+      setMessage("Основная группа обновлена. Теперь её сообщения будут использоваться для прогресса, когда подсчёт будет включён.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось обновить основную группу.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const account = accountData?.account;
+
+  return (
+    <main className="hesumi-shell">
+      <header className="topbar">
+        <a className="wordmark" href="#home" aria-label="HESUMI home">HESUMI<span>✦</span></a>
+        <div className="connection"><i className={apiStatus === "ready" ? "online" : ""} />{apiStatus === "ready" ? "СЕРВЕР НА СВЯЗИ" : apiStatus === "checking" ? "ПОДКЛЮЧЕНИЕ" : "НЕТ СВЯЗИ"}</div>
+      </header>
+
+      <section className="welcome" id="home">
+        <p className="eyebrow">ТВОЙ МАЛЕНЬКИЙ МИР</p>
+        <h1>Привет{account ? `, ${account.firstName}` : ""}!<br /><em>Добро пожаловать домой.</em></h1>
+        <p className="welcome-copy">Здесь растёт твоя история HESUMI — вместе с друзьями, сообщениями и маленькими открытиями.</p>
+      </section>
+
+      {!account && (
+        <section className="panel sign-in-panel">
+          <div className="panel-icon">✿</div>
+          <h2>Войди в свой мир</h2>
+          <p>HESUMI использует твой Telegram-аккаунт, чтобы сохранять персонажей и прогресс между группами и устройствами.</p>
+          <button className="primary-button" onClick={() => void authenticate()} disabled={busy || apiStatus !== "ready"}>
+            {busy ? "ПОДОЖДИ…" : "ВОЙТИ ЧЕРЕЗ TELEGRAM"}
+          </button>
+        </section>
+      )}
+
+      {accountData && account && (
+        <>
+          <section className="stats-grid" aria-label="Статистика аккаунта">
+            <article className="stat-card sky">
+              <span className="stat-icon">✉</span>
+              <strong>{account.totalCountedMessages.toLocaleString("ru-RU")}</strong>
+              <small>сообщений учтено</small>
+            </article>
+            <article className="stat-card matcha">
+              <span className="stat-icon">✧</span>
+              <strong>{account.pendingMessages.toLocaleString("ru-RU")}</strong>
+              <small>сообщений накоплено</small>
+            </article>
+            <article className="stat-card peach">
+              <span className="stat-icon">🪙</span>
+              <strong>{accountData.wallet ? accountData.wallet.balance.toLocaleString("ru-RU") : "—"}</strong>
+              <small>{accountData.wallet ? "Coins" : "кошелёк не активирован"}</small>
+            </article>
+          </section>
+
+          <section className="panel group-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">ТВОЁ СООБЩЕСТВО</p><h2>Основная группа</h2></div>
+              <span className="heading-stamp">01</span>
+            </div>
+            {accountData.groups.length > 0 ? (
+              <>
+                <p className="panel-copy">Выбери одну группу. Её можно менять в любое время.</p>
+                <label className="field-label" htmlFor="primary-group">Группа для личного прогресса</label>
+                <select
+                  id="primary-group"
+                  value={account.primaryGroupId ?? ""}
+                  onChange={(event) => void choosePrimaryGroup(event.target.value)}
+                  disabled={busy}
+                >
+                  <option value="" disabled>Выбери группу</option>
+                  {accountData.groups.map((group) => (
+                    <option key={group.chatId} value={group.chatId}>
+                      {group.title || group.chatId}{group.isPrimary ? " · основная" : ""}
+                    </option>
+                  ))}
+                </select>
+                <p className="helper-text">Сейчас бот только обнаруживает группы. Подсчёт сообщений и начисление прогресса ещё не включены.</p>
+              </>
+            ) : (
+              <div className="empty-state">
+                <span className="empty-illustration">☁</span>
+                <p>Пока не нашли ни одной группы.</p>
+                <small>Добавь бота HESUMI в группу и отправь там обычное сообщение. После этого группа появится здесь.</small>
+              </div>
+            )}
+          </section>
+
+          <section className="panel characters-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">ТВОЯ КОЛЛЕКЦИЯ</p><h2>Персонажи</h2></div>
+              <span className="collection-count">{accountData.characters.length} / 8</span>
+            </div>
+            {accountData.characters.length > 0 ? (
+              <div className="character-list">
+                {accountData.characters.map((character) => {
+                  const meta = characterMeta[character.characterId] ?? { name: character.characterId, trait: "", emoji: "✦" };
+                  return (
+                    <article className={character.isActive ? "character-row active" : "character-row"} key={character.id}>
+                      <span className="character-emoji">{meta.emoji}</span>
+                      <span className="character-copy"><strong>{meta.name}</strong><small>{meta.trait} · {stageLabels[character.stage]}</small></span>
+                      {character.isActive && <span className="active-label">АКТИВЕН</span>}
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="empty-state character-empty">
+                <span className="empty-illustration">✿</span>
+                <p>Твоя история с персонажем скоро начнётся.</p>
+                <small>Коллекция пока пуста. Мы не назначаем персонажа автоматически — правило первого получения ещё готовится.</small>
+              </div>
+            )}
+            <div className="character-catalog" aria-label="Каталог персонажей">
+              {Object.entries(characterMeta).map(([id, meta]) => (
+                <span className="catalog-chip" key={id} title={meta.trait}><i>{meta.emoji}</i>{meta.name}</span>
+              ))}
+            </div>
+          </section>
+
+          <section className="panel account-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">ТВОЙ ПРОФИЛЬ</p><h2>Аккаунт HESUMI</h2></div>
+              <span className="heading-stamp">✦</span>
+            </div>
+            <div className="profile-line"><span>Telegram ID</span><strong>{account.telegramId}</strong></div>
+            <div className="profile-line"><span>Имя пользователя</span><strong>{account.username ? `@${account.username}` : "не указано"}</strong></div>
+            <div className="profile-line"><span>Основная группа</span><strong>{account.primaryGroupId ?? "не выбрана"}</strong></div>
+          </section>
+        </>
+      )}
+
+      <p className="status-message" role="status">{message}</p>
+      <footer>HESUMI <span>✦</span> Маленькие миры, большие истории</footer>
+    </main>
+  );
+}
