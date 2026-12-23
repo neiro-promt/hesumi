@@ -19,12 +19,12 @@ export interface CharacterDefinition {
 export const CHARACTERS = [
   { id: "kitten", name: "Котёнок", trait: "Любопытный" },
   { id: "dog", name: "Собачка", trait: "Преданная" },
-  { id: "rabbit", name: "Заяц", trait: "Застенчивый" },
+  { id: "rabbit", name: "Зайчик", trait: "Застенчивый" },
   { id: "dragon", name: "Дракончик", trait: "Смелый" },
   { id: "slime", name: "Слайм", trait: "Игривый" },
   { id: "panda", name: "Панда", trait: "Спокойная" },
   { id: "ghost", name: "Призрак", trait: "Озорной" },
-  { id: "turtle", name: "Черепаха", trait: "Мудрая" }
+  { id: "turtle", name: "Черепашка", trait: "Мудрая" }
 ] as const satisfies readonly CharacterDefinition[];
 
 export const EVOLUTION_COSTS: Readonly<Record<CharacterStage, number | null>> = {
