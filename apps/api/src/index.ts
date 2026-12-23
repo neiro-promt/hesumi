@@ -508,7 +508,7 @@ async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env
     ? await env.DB.prepare("SELECT 1 AS invoice_ready FROM telegram_star_orders WHERE id = ? AND invoice_url IS NOT NULL")
       .bind(order.id).first()
     : null;
-  const valid = Boolean(order
+  let valid = Boolean(order
     && order.telegram_id === String(query.from!.id)
     && order.amount === PLUS_PRICE_STARS
     && order.currency === "XTR"
@@ -518,16 +518,24 @@ async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env
     && Date.parse(order.expires_at.replace(" ", "T") + (order.expires_at.includes("Z") ? "" : "Z")) > Date.now()
     && invoiceReady);
 
+  if (order) {
+    try {
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES (?, ?, ?, ?)"
+      ).bind(query.id, order.id, order.user_id, valid ? 1 : 0).run();
+      const saved = await env.DB.prepare(
+        "SELECT order_id, user_id, approved FROM telegram_star_precheckout_queries WHERE query_id = ?"
+      ).bind(query.id).first<{ order_id: string; user_id: number; approved: number }>();
+      if (!saved || saved.order_id !== order.id || saved.user_id !== order.user_id || saved.approved !== 1) valid = false;
+    } catch {
+      valid = false;
+    }
+  }
+
   try {
     await answerPreCheckout(env, query.id, valid, "Заказ недействителен или истёк. Создай новый счёт HESUMI Plus.");
   } catch {
     return json({ error: "Could not answer Telegram pre-checkout query; Telegram may retry" }, 503);
-  }
-
-  if (order) {
-    await env.DB.prepare(
-      "INSERT OR IGNORE INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES (?, ?, ?, ?)"
-    ).bind(query.id, order.id, order.user_id, valid ? 1 : 0).run().catch(() => undefined);
   }
   return json({ ok: true, preCheckoutApproved: valid });
 }
