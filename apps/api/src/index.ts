@@ -1049,7 +1049,7 @@ async function handleAdminAchievement(request: Request, env: Env, adminTelegramI
 async function handleAdminBan(request: Request, env: Env, adminTelegramId: string): Promise<Response> {
   let body: { telegramId?: unknown; banned?: unknown; reason?: unknown };
   try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON" }, 400); }
-  if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId)) {
+  if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId) || typeof body.banned !== "boolean") return json({ error: "Invalid moderation target" }, 400);
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) : "";
   if (body.banned && reason.length < 3) return json({ error: "A reason is required to ban an account" }, 400);
   const adminIds = (env.ADMIN_TELEGRAM_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
