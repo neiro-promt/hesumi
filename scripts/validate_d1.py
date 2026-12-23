@@ -248,6 +248,90 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     else:
         raise AssertionError("Telegram Stars idempotency keys must be unique to prevent repeated subscription grants")
 
+    # Telegram Stars order/payment ledger: enforce one charge and one update per paid order.
+    db.execute(
+        """INSERT INTO telegram_star_orders
+        (id, user_id, payload, amount, currency, status, expires_at, invoice_url)
+        VALUES ('stars-order-1', 1, 'hesumi_plus_v1:order-1:secret', 200, 'XTR', 'pending',
+                datetime('now', '+15 minutes'), 'https://t.me/$test')"""
+    )
+    db.execute(
+        """INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved)
+        VALUES ('precheckout-1', 'stars-order-1', 1, 1)"""
+    )
+    db.execute("BEGIN")
+    db.execute(
+        """INSERT OR IGNORE INTO telegram_star_payments
+        (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+        SELECT 'stars-payment-1', id, user_id, 'charge-1', 9001, 200, 'XTR', 'paid'
+        FROM telegram_star_orders WHERE id = 'stars-order-1' AND status = 'pending'
+          AND EXISTS (SELECT 1 FROM telegram_star_precheckout_queries
+                      WHERE order_id = 'stars-order-1' AND user_id = 1 AND approved = 1)"""
+    )
+    db.execute(
+        "UPDATE telegram_star_orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = 'stars-order-1' AND status = 'pending' AND changes() = 1"
+    )
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        SELECT 'plus-stars-1', 1, 'telegram_stars', 'active', CURRENT_TIMESTAMP,
+          datetime(MAX(unixepoch('now'), COALESCE((
+            SELECT MAX(unixepoch(expires_at)) FROM account_plus_subscriptions
+            WHERE user_id = 1 AND status = 'active' AND expires_at > CURRENT_TIMESTAMP
+          ), unixepoch('now'))) + 2592000, 'unixepoch'),
+          'charge-1', 'telegram-stars-order:stars-order-1'
+        WHERE changes() = 1"""
+    )
+    db.execute(
+        """INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key)
+        SELECT 'plus-coins-1', 1, 250, 'plus_monthly_purchase', 'plus-coins:stars-order-1'
+        WHERE changes() = 1"""
+    )
+    db.execute(
+        """INSERT INTO account_coin_wallets (user_id, balance)
+        SELECT 1, 250 WHERE changes() = 1
+        ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250"""
+    )
+    db.commit()
+    check(db.execute("SELECT status FROM telegram_star_orders WHERE id = 'stars-order-1'").fetchone()[0] == "paid",
+          "A confirmed Stars order must be marked paid")
+    check(db.execute("SELECT COUNT(*) FROM telegram_star_payments WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == 1,
+          "Telegram charge IDs must be unique")
+    check(db.execute("SELECT COUNT(*) FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == 1,
+          "A successful charge must create exactly one Plus entitlement")
+    check(db.execute("SELECT amount FROM account_coin_ledger WHERE idempotency_key = 'plus-coins:stars-order-1'").fetchone()[0] == 250,
+          "A Plus purchase must grant its approved one-time renewal reward once")
+    try:
+        db.execute(
+            """INSERT INTO telegram_star_payments
+            (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+            VALUES ('stars-payment-duplicate', 'stars-order-1', 1, 'charge-1', 9002, 200, 'XTR', 'paid')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("A Telegram Stars charge cannot be reused")
+    try:
+        db.execute(
+            """INSERT INTO telegram_star_payments
+            (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+            VALUES ('stars-payment-duplicate-update', 'stars-order-1', 1, 'charge-2', 9001, 200, 'XTR', 'paid')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("A Telegram payment update ID cannot be reused")
+    try:
+        db.execute(
+            """INSERT INTO telegram_star_orders
+            (id, user_id, payload, amount, currency, status, expires_at)
+            VALUES ('stars-order-bad-price', 1, 'bad-price', 199, 'XTR', 'pending', datetime('now', '+15 minutes'))"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram Stars Plus orders must have the fixed 200 XTR price")
+
     # Exercise the same conditional UPSERT pattern used by the Worker. SQLite serializes
     # these statements in D1 batches; a repeated update/message cannot consume the counter twice.
     account_counter_sql = """INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
@@ -359,7 +443,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 15, f"Expected 15 migrations, found {len(migrations)}")
+    check(len(migrations) == 16, f"Expected 16 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -761,7 +845,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1/config checks passed: 15 migrations, account profiles/timezones/characters/acquisition history/wallets, Free 5,000 and shared Plus 7,500 counter caps, subscription idempotency, Telegram update/message deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
+    print("D1/config checks passed: 16 migrations, account profiles/timezones/characters/acquisition history/wallets, Free 5,000 and shared Plus 7,500 counter caps, subscription idempotency, Telegram update/message deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
