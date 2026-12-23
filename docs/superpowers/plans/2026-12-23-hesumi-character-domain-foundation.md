@@ -48,9 +48,9 @@
   - `getCharacter(id: string): CharacterDefinition | undefined`.
 
 - [x] **Step 1: Write failing tests** for all eight exact name/trait pairs, the five-stage progression, the four exact prices, adult-stage terminal behavior, and unknown character lookup.
-- [x] **Step 2: Run the focused test** with `npx vitest run apps/api/src/domain/characters.test.ts`; confirm it fails because the module does not yet exist.
+- [x] **Step 2: Verify RED before implementation.** An isolated Node test harness failed with `ERR_MODULE_NOT_FOUND` because `characters.js` did not exist, and branch CI typecheck failed with `TS2307` for the missing `./characters` module.
 - [x] **Step 3: Implement** the readonly catalog and pure lookup/progression functions in `apps/api/src/domain/characters.ts`. Use the English stage IDs above only as internal stable identifiers; user-facing labels remain a presentation concern.
-- [x] **Step 4: Run the focused test** with `npx vitest run apps/api/src/domain/characters.test.ts`; expect PASS.
+- [x] **Step 4: Verify GREEN.** Full branch CI Vitest run passed all 12 character-domain tests; the complete suite passed 20 tests.
 - [x] **Step 5: Run repository checks** with `npm run check`; expect typecheck, all Vitest tests, and Vite build to pass.
 - [x] **Step 6: Commit** the catalog and tests with message `feat: add approved HESUMI character domain`.
 
@@ -75,3 +75,14 @@
 - Initial character ownership and starting Coins: not specified in the approved rules.
 - Wallet transactions, purchases, Plus billing, and payment-provider integration: do not implement before their remaining rules and a zero-cost-safe deployment path are agreed.
 - ELO formula, game matchmaking, penalties, and account XP: formulas or edge cases remain unresolved.
+
+
+## Execution record
+
+- Branch: `hesumi/master-document-alignment`; `main` was not modified.
+- Task 1 RED evidence: before `characters.ts` existed, the isolated Node test harness failed with `ERR_MODULE_NOT_FOUND`; CI typecheck also failed with `TS2307` on the test import.
+- Task 1 GREEN evidence: the isolated Node harness passed 2/2 behavior groups; final CI Vitest run passed 12 character tests and 8 existing authentication tests (20/20 total).
+- Final CI run: [GitHub Actions run 51259837574](https://github.com/neiro-promt/hesumi/actions/runs/51259837574), using Node.js 24. Dependency audit passed with zero reported vulnerabilities; D1 migration validation passed; typecheck, Vitest, and Vite production build passed.
+- Final self-review: `self-review (no subagent tool)`. No Critical or Important findings. The implementation is isolated, readonly at the type level, matches the approved character names/traits/stages/prices, and introduces no persistence or Telegram coupling.
+- Deferred minor: the existing Phaser `PetScene` bundle is 1,482.99 kB minified (340.52 kB gzip), exceeding Vite's 500 kB chunk warning threshold. This predates and is outside the character-domain change; consider code-splitting during a later UI performance milestone.
+- No D1 migration was applied, no Cloudflare resource was provisioned, no production data was changed, and no paid service was enabled.
