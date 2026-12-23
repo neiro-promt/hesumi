@@ -259,7 +259,7 @@ footer span { color: #d89c86; margin: 0 5px; }
   position: relative; min-height: 82px; display: grid; place-items: center;
   border: 1px solid #ffffffb8; border-radius: 10px; background: #ffffffa3;
 }
-.starter-emoji { display: inline-block; font-size: 39px; line-height: 1.25; transform-origin: 50% 80%; }
+.starter-emoji { display: block; width: 54px; height: 54px; transform-origin: 50% 80%; image-rendering: pixelated; }
 .starter-stage-pill {
   position: absolute; right: 5px; bottom: 5px; padding: 4px 6px; border-radius: 999px;
   background: #ffffffd9; color: #8d7b6e; font: 800 6px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .5px;
@@ -302,7 +302,7 @@ footer span { color: #d89c86; margin: 0 5px; }
   .starter-grid { gap: 7px; }
   .starter-card { padding: 8px; gap: 7px; }
   .starter-art { min-height: 72px; }
-  .starter-emoji { font-size: 34px; }
+  .starter-emoji { width: 46px; height: 46px; }
   .starter-card-title h3 { font-size: 12px; }
   .starter-description { font-size: 8px; }
   .starter-details span { font-size: 7px; }
