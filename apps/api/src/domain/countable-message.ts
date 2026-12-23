@@ -60,7 +60,7 @@ export function isCountableTelegramMessage(update: TelegramUpdateLike): boolean 
 
   const sender = message.from;
   const chat = message.chat;
-  if (!sender || typeof sender !== "object" || sender.is_bot === true) return false;
+  if (!sender || typeof sender !== "object" || sender.is_bot !== false) return false;
   if (!Number.isSafeInteger(sender.id) || !sender.id) return false;
   if (message.sender_chat !== undefined && message.sender_chat !== null) return false;
   if (message.via_bot !== undefined && message.via_bot !== null) return false;
