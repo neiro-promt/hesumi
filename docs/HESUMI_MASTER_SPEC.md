@@ -95,9 +95,10 @@
 
 ## 8. Implementation status (technical, not additional game rules)
 
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** the account-owned foundation is introduced additively in D1 migrations `0011` and `0012`; legacy pair-owned tables and rows remain untouched.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** the account-owned foundation is introduced additively in D1 migrations `0011`–`0013`; legacy pair-owned tables and rows remain untouched.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** authenticated `GET /api/account` returns the account profile, groups observed by the bot, owned characters, and wallet state.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/account/primary-group` lets an authenticated account select any group already observed for that account; the selection can be changed without a cooldown.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/characters/active` switches the active character only among characters already owned by the account.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header and registers group/supergroup membership without persisting message content.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function and authenticated `POST /api/characters/evolve` implement the approved stage progression and Coins prices with an idempotent account-owned ledger/wallet/stage transaction.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure daily allowance helper implements the approved 5,000/7,500 limits and computes the usage date in Moscow time; it is not connected to message counting until countability rules are finalized.
