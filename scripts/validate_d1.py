@@ -69,6 +69,14 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         db.execute("SELECT counted_messages FROM account_daily_message_usage WHERE user_id = 1 AND usage_date = '2026-12-23'").fetchone()[0] == 5000,
         "Daily message usage must be scoped to an account and a usage date",
     )
+    db.execute(
+        "INSERT INTO telegram_group_memberships (user_id, chat_id, chat_title, chat_type) VALUES (1, '-1001234567890', 'HESUMI group', 'supergroup')"
+    )
+    check(
+        db.execute("SELECT chat_title, chat_type FROM telegram_group_memberships WHERE user_id = 1 AND chat_id = '-1001234567890'").fetchone()
+        == ("HESUMI group", "supergroup"),
+        "Group membership must be scoped to the Telegram account and chat",
+    )
     db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
     try:
         db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
@@ -83,7 +91,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 11, f"Expected 11 migrations, found {len(migrations)}")
+    check(len(migrations) == 12, f"Expected 12 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
