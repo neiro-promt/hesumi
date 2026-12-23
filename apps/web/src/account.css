@@ -333,3 +333,39 @@ footer span { color: #d89c86; margin: 0 5px; }
 @media (max-width: 360px) {
   .character-greet-button, .character-greeting { max-width: 130px; font-size: 6px; }
 }
+
+
+.timezone-settings {
+  display: grid;
+  gap: 7px;
+  margin-top: 15px;
+  padding: 12px;
+  border: 1px solid #e8e4d7;
+  border-radius: 12px;
+  background: #fffaf3;
+}
+.timezone-settings input {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 11px;
+  border: 1px solid #d9e3ce;
+  border-radius: 10px;
+  outline: none;
+  background: #f7faef;
+  color: var(--choco);
+  font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.timezone-settings input:focus { border-color: #9ebd8b; box-shadow: 0 0 0 3px #b8d3a533; }
+.timezone-settings small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.secondary-button {
+  min-height: 38px;
+  padding: 8px 11px;
+  border: 1px solid #d7e3cc;
+  border-radius: 10px;
+  background: #edf4e5;
+  color: #647d58;
+  font: 800 9px ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: .3px;
+  cursor: pointer;
+}
+.secondary-button:disabled { opacity: .58; cursor: not-allowed; }
