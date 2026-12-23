@@ -476,9 +476,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
     ? chat.title.trim().slice(0, 255) : null;
 
   // Register observed human group members and reserve the update ID atomically.
-  const registration = await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)")
-      .bind(update.update_id as number),
+  await env.DB.batch([
     env.DB.prepare(
       "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
     ).bind(telegramId, firstName, username),
@@ -489,18 +487,15 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
       "INSERT INTO telegram_group_memberships (user_id, chat_id, chat_title, chat_type) SELECT id, ?, ?, ? FROM users WHERE telegram_id = ? ON CONFLICT(user_id, chat_id) DO UPDATE SET chat_title = excluded.chat_title, chat_type = excluded.chat_type, last_seen_at = CURRENT_TIMESTAMP"
     ).bind(chatId, chatTitle, chat.type, telegramId)
   ]);
-  if (((registration[0] as D1Change)?.meta?.changes ?? 0) === 0) {
-    return json({ ok: true, duplicate: true, registered: true, counted: false });
-  }
   if (!isCountableTelegramMessage(update)) {
-    return json({ ok: true, duplicate: false, registered: true, counted: false, reason: "message_type_excluded" });
+    return json({ ok: true, registered: true, counted: false, reason: "message_type_excluded" });
   }
 
   const account = await env.DB.prepare(
     "SELECT u.id, p.primary_group_id, p.time_zone FROM users u JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
   ).bind(telegramId).first<{ id: number; primary_group_id: string | null; time_zone: string }>();
   if (!account || account.primary_group_id !== chatId) {
-    return json({ ok: true, duplicate: false, registered: true, counted: false, reason: "not_primary_group" });
+    return json({ ok: true, registered: true, counted: false, reason: "not_primary_group" });
   }
 
   const nowMs = Date.now();
@@ -518,7 +513,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
       "SELECT time_zone FROM telegram_group_settings WHERE chat_id = ?"
     ).bind(chatId).first<{ time_zone: string }>();
     if (!groupSettings) {
-      return json({ ok: true, registered: true, counted: false, reason: "plus_group_timezone_not_configured" });
+      return json({ error: "The primary Plus group must have a confirmed timezone before counting can continue" }, 503);
     }
     scope = "group";
     timeZone = groupSettings.time_zone;
@@ -564,7 +559,11 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
     ).bind(account.id, timeZone, usageDate, resetAt, nowMs, nowMs, nowMs, nowMs);
 
   const countResults = await env.DB.batch([
-    dedupeStatement,
+    env.DB.prepare("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)")
+      .bind(update.update_id as number),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO telegram_counted_messages (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted) SELECT ?, ?, ?, ?, ?, ?, 0 WHERE changes() = 1 AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND primary_group_id = ?)"
+    ).bind(...eventKey, account.id, chatId),
     countStatement,
     env.DB.prepare("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1")
       .bind(update.update_id as number),
@@ -572,8 +571,10 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
       "UPDATE account_profiles SET total_counted_messages = total_counted_messages + 1, pending_messages = pending_messages + 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND changes() = 1"
     ).bind(account.id)
   ]);
-  const eventInserted = (countResults[0] as D1Change)?.meta?.changes ?? 0;
-  const counterChanged = (countResults[1] as D1Change)?.meta?.changes ?? 0;
+  const updateInserted = (countResults[0] as D1Change)?.meta?.changes ?? 0;
+  const eventInserted = (countResults[1] as D1Change)?.meta?.changes ?? 0;
+  const counterChanged = (countResults[2] as D1Change)?.meta?.changes ?? 0;
+  if (updateInserted === 0) return json({ ok: true, duplicate: true, registered: true, counted: false });
   return json({
     ok: true,
     duplicate: false,
