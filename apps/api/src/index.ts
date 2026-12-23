@@ -996,5 +996,10 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/leaderboard") return handleLeaderboard(env, session);
     }
     return json({ error: "Not found" }, 404);
+  },
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await env.DB.prepare(
+      "DELETE FROM telegram_processed_updates WHERE processed_at < datetime('now', '-2 days')"
+    ).run();
   }
 };
