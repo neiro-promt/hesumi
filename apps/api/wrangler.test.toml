@@ -11,6 +11,7 @@ migrations_dir = "../../database/migrations"
 
 [vars]
 TELEGRAM_API_MODE = "test"
+WEB_APP_ORIGINS = "REPLACE_WITH_TEST_PAGES_ORIGIN"
 
 [triggers]
 crons = ["17 3 * * *"]
