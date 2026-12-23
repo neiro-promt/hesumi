@@ -28,13 +28,13 @@ const SERVICE_MESSAGE_FIELDS = [
   "users_shared", "chat_shared", "giveaway_created", "giveaway",
   "giveaway_winners", "giveaway_completed", "boost_added", "paid_message",
   "suggested_post_info", "suggested_post_approved", "suggested_post_declined",
-  "suggested_post_paid", "suggested_post_refunded"
+  "suggested_post_paid", "suggested_post_refunded", "invoice", "successful_payment", "passport_data"
 ] as const;
 
 const USER_CONTENT_FIELDS = [
   "text", "photo", "video", "document", "audio", "voice", "video_note",
   "sticker", "animation", "poll", "contact", "location", "venue", "dice",
-  "game", "invoice", "successful_payment", "passport_data", "story"
+  "game", "paid_media", "story"
 ] as const;
 
 function hasPayload(value: unknown): boolean {
