@@ -21,19 +21,24 @@ Implemented:
 - Individual character greeting interactions in onboarding and the active collection; these are cosmetic and do not change XP, Coins or progress.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
-- Pure, tested daily message allowance logic and a Moscow-time usage-date function; the webhook does not apply the limits until countability rules are finalized.
+- Pure, tested Free/Plus usage-scope logic and DST-safe IANA timezone boundary calculation.
+- Telegram webhook message counting for the approved user-message types, restricted to each account's selected primary group; atomic update/message deduplication and capped counter increments.
+- Separate Free account counter (5,000/day) and shared Plus primary-group counter (7,500/day when at least one group member has a valid server-side Plus entitlement).
+- Account timezone persistence, first-run device timezone detection, manual timezone editing, and administrator-verified group timezone settings through Telegram Bot API getChatMember.
+- Server-side Plus entitlement lookup with expiry checks and unique payment/idempotency fields; no client-supplied Plus flag is trusted.
 - Authenticated `GET /api/account` for account profile, observed groups, character collection and wallet state.
 - Authenticated active-character switching and an evolution control in the account UI.
 - Authenticated `PUT /api/account/primary-group` for selecting a group already observed for that account.
-- Secret-protected Telegram webhook that registers users and group membership without storing message content.
-- Daily scheduled cleanup of Telegram update IDs older than two days.
+- Secret-protected Telegram webhook that registers users and group membership, counts eligible messages without storing message content, and atomically updates usage/progress counters.
+- Daily scheduled cleanup of Telegram update IDs older than two days and message deduplication rows older than 30 days.
 - GitHub Actions validation for D1 migrations, TypeScript, Vitest and production build.
 
 Not implemented yet:
-- Message counting, daily cap enforcement and message-to-progress conversion. The exact definition of a countable message and the base progress formula remain unresolved in the Master Spec.
+- Message-to-XP/evolution conversion. Message counts update total/pending message counters only; no XP, Coins, ELO or achievements are granted because the base progress formula remains unapproved.
+- Telegram Stars invoice/checkout, pre-checkout validation, verified payment event processing and subscription renewal. The Plus entitlement table is intentionally empty until a real payment flow is implemented; no fake or manually seeded Plus status is permitted.
 - Acquisition methods and prices for the remaining seven characters; no additional grant path is enabled.
 - Wallet initialization and starting Coins. No wallet row or starting balance is invented.
-- Market, item effects, Plus entitlements or payment processing. The evolution endpoint is ready but cannot be used until an account has an owned active character and an initialized wallet.
+- Market and item effects. The evolution endpoint is ready but cannot be used until an account has an owned active character and an initialized wallet.
 - Friends, shared rooms, multiplayer, matchmaking and ELO under the new account model.
 - Production Cloudflare deployment, production D1 migrations and Telegram webhook registration.
 
@@ -43,7 +48,10 @@ The previous pair-based pet API and migrations `0001`–`0010` remain in the rep
 
 - Every player's progress belongs to their Telegram account, not to a group or a pair.
 - Each player selects one primary group; only messages from that group count toward personal progress. The primary group may be changed at any time.
-- Daily message limits are 5,000 without Plus and 7,500 with Plus, resetting at 00:00 Moscow time. These limits are documented but not yet enforced because message-counting rules are not finalized.
+- Free: 5,000 messages per Telegram account per local day, resetting at 00:00 in the account's saved IANA timezone.
+- Plus: 7,500 messages shared by the primary Telegram group per local day, resetting at 00:00 in the group's administrator-confirmed IANA timezone. Multiple Plus members do not multiply this shared pool.
+- When a group has an active Plus member whose primary group is that group, all countable messages from that primary group use the shared group pool. Otherwise messages use each author's Free account pool.
+- Changing a timezone preserves the currently consumed count and schedules the next reset at the next local midnight; DST 23/25-hour days are handled.
 - Eight characters: kitten, dog, rabbit, dragon, slime, panda, ghost and turtle.
 - Five stages: Egg → Baby → Child → Teen → Adult.
 - Evolution prices: 100, 250, 500 and 1,000 Coins for the four transitions.
@@ -128,8 +136,9 @@ Migrations live in `database/migrations` and are configured in `apps/api/wrangle
 - `0012_telegram_group_memberships.sql`: groups observed for each Telegram account.
 - `0013_account_blocks.sql`: personal account block list.
 - `0014_character_acquisition_history.sql`: extensible account-owned character acquisition provenance, idempotency keys and one-starter-per-account constraint.
+- `0015_message_counting_timezones_plus.sql`: account/group timezone settings, current Free/Plus usage states, message deduplication and server-owned Plus subscription records.
 
-Migrations `0011`–`0014` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. Back up any live database before applying schema changes.
+Migrations `0011`–`0015` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. The Telegram webhook endpoint and Bot API admin check are implemented in code but not deployed or registered with Telegram. Back up any live database before applying schema changes.
 
 ## Current API
 
@@ -194,3 +203,16 @@ GitHub Actions runs the migration validator, dependency audit, TypeScript checks
 8. Prepare and verify the zero-cost Cloudflare deployment, then complete BotFather and webhook setup.
 
 Do not claim HESUMI is deployed or launch-ready until the Worker, D1 database, Telegram bot, webhook and production user flows have all been configured and tested.
+
+
+## Message counting and launch checklist
+
+- Counted message payload types and exclusions are specified in docs/architecture/telegram-message-counting.md.
+- Webhook counts only Telegram updates actually delivered after the bot joins; it never imports chat history.
+- Set BotFather Privacy Mode to Disabled (or grant the bot administrator rights), then re-add the bot to the group.
+- Ensure the bot is an administrator when group timezone confirmation is needed, because the Worker verifies the requesting user's status with getChatMember.
+- Configure TELEGRAM_WEBHOOK_SECRET and register the HTTPS Worker URL using Telegram setWebhook with allowed_updates containing message.
+- Choose the primary group in the Mini App. The group timezone must be confirmed by one of that group's Telegram administrators before a Plus pool can count.
+- User timezone is detected once from the Mini App device; the user can edit the IANA identifier in account settings.
+- Plus remains inactive until a verified Telegram Stars payment flow exists. The current schema and lookup are server-side only; no invoice or payment processing is connected.
+- Do not apply migration 0015 to production until a backup and explicit deployment approval exist.
