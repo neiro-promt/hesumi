@@ -17,6 +17,14 @@ Migrations `0011_account_owned_foundation.sql` and `0012_telegram_group_membersh
 
 ## API
 
+### Account blocks
+
+- `GET /api/security/blocks` lists accounts blocked by the current user.
+- `POST /api/security/block` creates an idempotent block by Telegram ID; self-blocking is rejected.
+- `POST /api/security/unblock` removes only a block created by the authenticated account.
+
+Storage is directional, but future random matchmaking and mutual-invitation checks must treat a block in either direction as an exclusion. The matchmaking/invitation engine is not implemented yet.
+
 ### `GET /api/account`
 
 Returns the authenticated account profile, known groups, owned character collection, and wallet state. If no wallet row exists, `wallet` is `null`; the API does not invent starting Coins.
