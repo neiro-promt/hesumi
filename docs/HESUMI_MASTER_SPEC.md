@@ -30,17 +30,20 @@
 |---|---|
 | Котёнок | Любопытный |
 | Собачка | Преданная |
-| Заяц | Застенчивый |
+| Зайчик | Застенчивый |
 | Дракончик | Смелый |
 | Слайм | Игривый |
 | Панда | Спокойная |
 | Призрак | Озорной |
-| Черепаха | Мудрая |
+| Черепашка | Мудрая |
 
 ### Стадии и стоимость
 - **УТВЕРЖДЕНО:** стадии каждого персонажа: Яйцо → Малыш → Ребёнок → Подросток → Взрослый.
 - **УТВЕРЖДЕНО:** цены переходов: Яйцо → Малыш — 100 Coins; Малыш → Ребёнок — 250 Coins; Ребёнок → Подросток — 500 Coins; Подросток → Взрослый — 1 000 Coins. Полная стоимость — 1 850 Coins.
 - **УТВЕРЖДЕНО:** одновременно активен только один персонаж; остальные находятся в коллекции.
+- **УТВЕРЖДЕНО:** при первом запуске каждый Telegram-аккаунт бесплатно выбирает одного из восьми стартовых персонажей; он выдаётся на стадии Яйцо и сразу становится активным. Выбор сохраняется на сервере за Telegram-аккаунтом и не сбрасывается при обновлении или повторном запуске.
+- **УТВЕРЖДЕНО:** первый выбор не списывает Coins; повторный запрос не создаёт дубликат и не заменяет выбор. Остальные семь персонажей можно будет получать позднее; способы получения и стоимость пока не определены.
+- **УТВЕРЖДЕНО:** каждый персонаж имеет собственную внешность/силуэт, описание характера, анимации, эмоции, особенности взаимодействия и индивидуальную визуальную линию эволюции; пять общих названий стадий и утверждённые цены эволюции не меняются.
 - **УТВЕРЖДЕНО:** после взрослой стадии сообщения продолжают накапливаться; нового персонажа можно выбрать позже; накопленные сообщения переносятся новому персонажу.
 - **УТВЕРЖДЕНО:** без активного персонажа доступны Друзья, Market, Дневник; посещение комнат друзей недоступно. Предусмотрено суточное напоминание.
 - **УТВЕРЖДЕНО:** множитель прогресса сообщений растёт с каждым новым персонажем: ×1,1; ×1,2; ×1,3 и далее шагом 0,1 до ×2,0; активируется после вылупления; действует только на эволюцию, не на XP/достижения/задания; округление до ближайшего целого; Plus не влияет.
@@ -98,11 +101,14 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** the account-owned foundation is introduced additively in D1 migrations `0011`–`0013`; legacy pair-owned tables and rows remain untouched.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** authenticated `GET /api/account` returns the account profile, groups observed by the bot, owned characters, and wallet state.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/account/primary-group` lets an authenticated account select any group already observed for that account; the selection can be changed without a cooldown.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/characters/choose-starter` grants one free Egg-stage character to an authenticated account exactly once; a repeated request for the same choice returns the existing record and a different choice is rejected.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** additive migration `0014_character_acquisition_history.sql` stores account-owned acquisition provenance with unique idempotency keys and a one-starter-per-account constraint; future source types can be added without implementing them now.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `GET /api/account` returns acquisition history; the Mini App displays all eight free starter options only when the server reports an empty collection and no starter-acquisition record.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/characters/active` switches the active character only among characters already owned by the account.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header and registers group/supergroup membership without persisting message content.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function and authenticated `POST /api/characters/evolve` implement the approved stage progression and Coins prices with an idempotent account-owned ledger/wallet/stage transaction.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure daily allowance helper implements the approved 5,000/7,500 limits and computes the usage date in Moscow time; it is not connected to message counting until countability rules are finalized.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** account-owned block storage and APIs are implemented; future random matchmaking and mutual invitations must exclude a pair if either account has blocked the other.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** allowlisted admin endpoints and Mini App dashboard expose account metrics, recent account state, and audited ban/unban controls.
-- **ТРЕБУЕТ РЕШЕНИЯ:** exact countable-message definition, base message-to-progress formula, and initial character grant/selection policy remain unresolved; therefore the webhook does not count messages or award progress.
+- **ТРЕБУЕТ РЕШЕНИЯ:** exact countable-message definition and base message-to-progress formula remain unresolved; therefore the webhook does not count messages or award progress.
 - **ТРЕБУЕТ РУЧНОГО ДЕЙСТВИЯ:** Cloudflare D1/Worker setup and deployment, secret configuration, BotFather privacy setting, adding the bot to groups, and Telegram webhook registration have not been performed. See `docs/operations/telegram-webhook.md`.
