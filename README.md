@@ -13,6 +13,7 @@ Implemented:
 - Telegram Mini App `initData` verification and HMAC-signed 24-hour API sessions.
 - Account-owned D1 schema for profile data, character collection, wallet/ledger, daily message usage, Telegram update deduplication and user blocks.
 - Account block-list API and Mini App controls; stored blocks are the future mutual exclusion source for random matching and invitations.
+- Allowlisted admin dashboard with account metrics, account listing and audited ban/unban controls.
 - One-active-character-per-account database constraint.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
@@ -138,11 +139,16 @@ Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted 
 | GET | `/api/security/blocks` | List accounts blocked by the current user |
 | POST | `/api/security/block` | Block an existing account by Telegram ID |
 | POST | `/api/security/unblock` | Remove a block created by the current user |
+| GET | `/api/admin/overview` | Admin-only operational metrics for legacy and account-owned data |
+| GET | `/api/admin/accounts` | Admin-only account list with moderation state |
+| POST | `/api/admin/users/ban` | Admin-only audited ban/unban action |
 | POST | `/api/telegram/webhook` | Validate Telegram webhook secret and register group membership |
 
 The webhook currently accepts group/supergroup `message` updates only. It registers the sender and group, stores Telegram update IDs for deduplication, and does not persist message text or media. A daily Cron Trigger removes update IDs older than two days. The webhook does not count messages or award progress yet.
 
 Blocking is stored per account. When matchmaking and invitation flows are implemented, either-direction blocks must exclude both accounts from random pairing and mutual invitations. The matchmaking engine is not implemented yet.
+
+The admin panel appears only for Telegram IDs listed in the server-side `ADMIN_TELEGRAM_IDS` secret. It shows account-owned counts and account moderation state; admin accounts themselves cannot be banned through the moderation endpoint.
 
 The legacy pair/pet routes remain in `apps/api/src/index.ts` for migration reference but are not part of the current account-first UI. Do not use them as a substitute for account-owned features.
 
