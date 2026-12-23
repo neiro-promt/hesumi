@@ -933,9 +933,16 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
 
 async function handleAdminOverview(env: Env): Promise<Response> {
   const stats = await env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships"
+    "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships, (SELECT COUNT(*) FROM account_profiles) AS account_profiles, (SELECT COUNT(*) FROM account_characters) AS account_characters, (SELECT COUNT(*) FROM account_characters WHERE is_active = 1) AS active_account_characters, (SELECT COUNT(*) FROM account_coin_wallets) AS account_wallets, (SELECT COALESCE(SUM(balance), 0) FROM account_coin_wallets) AS account_coins_in_circulation, (SELECT COUNT(*) FROM account_blocks) AS account_blocks, (SELECT COUNT(*) FROM telegram_group_memberships) AS observed_group_memberships, (SELECT COUNT(DISTINCT chat_id) FROM telegram_group_memberships) AS observed_groups, (SELECT COALESCE(SUM(total_counted_messages), 0) FROM account_profiles) AS total_counted_messages"
   ).first<Record<string, number>>();
   return json({ stats });
+}
+
+async function handleAdminAccounts(env: Env): Promise<Response> {
+  const rows = await env.DB.prepare(
+    "SELECT u.telegram_id, u.first_name, u.username, u.is_banned, u.banned_reason, u.created_at, u.last_seen_at, p.primary_group_id, COALESCE(p.total_counted_messages, 0) AS total_counted_messages, COALESCE(p.pending_messages, 0) AS pending_messages, (SELECT c.character_id || ':' || c.stage FROM account_characters c WHERE c.user_id = u.id AND c.is_active = 1 LIMIT 1) AS active_character, (SELECT w.balance FROM account_coin_wallets w WHERE w.user_id = u.id) AS coin_balance, (SELECT COUNT(*) FROM account_blocks b WHERE b.blocker_user_id = u.id) AS blocked_accounts FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id ORDER BY u.created_at DESC LIMIT 100"
+  ).all();
+  return json({ accounts: rows.results });
 }
 
 async function handleAdminItems(env: Env): Promise<Response> {
@@ -1184,6 +1191,7 @@ export default {
         const adminIds = env.ADMIN_TELEGRAM_IDS.split(",").map((id) => id.trim()).filter(Boolean);
         if (!adminIds.includes(session.telegramId)) return json({ error: "Admin access required" }, 403);
         if (request.method === "GET" && url.pathname === "/api/admin/overview") return handleAdminOverview(env);
+        if (request.method === "GET" && url.pathname === "/api/admin/accounts") return handleAdminAccounts(env);
         if (request.method === "GET" && url.pathname === "/api/admin/items") return handleAdminItems(env);
         if (request.method === "POST" && url.pathname === "/api/admin/items") return handleAdminSaveItem(request, env, session.telegramId);
         if (request.method === "POST" && url.pathname === "/api/admin/evolution-stage") return handleAdminEvolution(request, env, session.telegramId);
