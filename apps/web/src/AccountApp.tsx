@@ -239,7 +239,7 @@ export default function AccountApp() {
   };
 
   const blockAccount = async () => {
-    if (!token || !/^\\d{1,20}$/.test(blockInput.trim())) {
+    if (!token || !/^\d{1,20}$/.test(blockInput.trim())) {
       setMessage("Введи числовой Telegram ID.");
       return;
     }
