@@ -302,6 +302,53 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
           "A successful charge must create exactly one Plus entitlement")
     check(db.execute("SELECT amount FROM account_coin_ledger WHERE idempotency_key = 'plus-coins:stars-order-1'").fetchone()[0] == 250,
           "A Plus purchase must grant its approved one-time renewal reward once")
+    # A second manual payment during an active period extends from the old expiry.
+    old_expiry = db.execute("SELECT expires_at FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0]
+    db.execute(
+        """INSERT INTO telegram_star_orders
+        (id, user_id, payload, amount, currency, status, expires_at, invoice_url)
+        VALUES ('stars-order-2', 1, 'hesumi_plus_v1:order-2:secret', 200, 'XTR', 'pending',
+                datetime('now', '+15 minutes'), 'https://t.me/$test')"""
+    )
+    db.execute(
+        "INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES ('precheckout-2', 'stars-order-2', 1, 1)"
+    )
+    db.execute("SAVEPOINT stars_renewal_atomicity")
+    db.execute(
+        """INSERT OR IGNORE INTO telegram_star_payments
+        (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+        SELECT 'stars-payment-2', id, user_id, 'charge-2', 9002, 200, 'XTR', 'paid'
+        FROM telegram_star_orders WHERE id = 'stars-order-2' AND status = 'pending'
+          AND EXISTS (SELECT 1 FROM telegram_star_precheckout_queries WHERE order_id = 'stars-order-2' AND approved = 1)"""
+    )
+    db.execute(
+        "UPDATE telegram_star_orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = 'stars-order-2' AND status = 'pending' AND changes() = 1"
+    )
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        SELECT 'plus-stars-2', 1, 'telegram_stars', 'active', CURRENT_TIMESTAMP,
+          datetime(MAX(unixepoch('now'), COALESCE((
+            SELECT MAX(unixepoch(expires_at)) FROM account_plus_subscriptions
+            WHERE user_id = 1 AND status = 'active' AND expires_at > CURRENT_TIMESTAMP
+          ), unixepoch('now'))) + 2592000, 'unixepoch'),
+          'charge-2', 'telegram-stars-order:stars-order-2'
+        WHERE changes() = 1"""
+    )
+    db.execute(
+        "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) SELECT 'plus-coins-2', 1, 250, 'plus_monthly_purchase', 'plus-coins:stars-order-2' WHERE changes() = 1"
+    )
+    db.execute(
+        "INSERT INTO account_coin_wallets (user_id, balance) SELECT 1, 250 WHERE changes() = 1 ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250"
+    )
+    db.execute("RELEASE SAVEPOINT stars_renewal_atomicity")
+    new_expiry = db.execute("SELECT expires_at FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-2'").fetchone()[0]
+    check(new_expiry > old_expiry, "A manual renewal during an active period must preserve unused days")
+    check(db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 525,
+          "Each distinct successful Plus purchase must grant 250 Coins once")
+    check(db.execute("SELECT COUNT(*) FROM account_coin_ledger WHERE reason = 'plus_monthly_purchase' AND user_id = 1").fetchone()[0] == 2,
+          "Each distinct Plus order must have one idempotent Coins ledger entry")
+
     try:
         db.execute(
             """INSERT INTO telegram_star_payments
