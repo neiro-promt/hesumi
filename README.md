@@ -11,7 +11,8 @@ This repository is in an active account-model migration. The current branch adds
 Implemented:
 - React + TypeScript + Vite account-first Mini App screen.
 - Telegram Mini App `initData` verification and HMAC-signed 24-hour API sessions.
-- Account-owned D1 schema for profile data, character collection, wallet/ledger, daily message usage and Telegram update deduplication.
+- Account-owned D1 schema for profile data, character collection, wallet/ledger, daily message usage, Telegram update deduplication and user blocks.
+- Account block-list API and Mini App controls; stored blocks are the future mutual exclusion source for random matching and invitations.
 - One-active-character-per-account database constraint.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
@@ -120,6 +121,7 @@ Migrations live in `database/migrations` and are configured in `apps/api/wrangle
 - `0001`–`0010`: legacy pair-owned pet, shared Coins, pair inventory, social and achievements schema.
 - `0011_account_owned_foundation.sql`: account profiles, account-owned character collection, account wallet/ledger, daily message usage and Telegram update IDs.
 - `0012_telegram_group_memberships.sql`: groups observed for each Telegram account.
+- `0013_account_blocks.sql`: personal account block list.
 
 Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. Back up any live database before applying schema changes.
 
@@ -133,9 +135,14 @@ Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted 
 | PUT | `/api/account/primary-group` | Select a group already observed for the authenticated account |
 | PUT | `/api/characters/active` | Activate a character already owned by the account |
 | POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
+| GET | `/api/security/blocks` | List accounts blocked by the current user |
+| POST | `/api/security/block` | Block an existing account by Telegram ID |
+| POST | `/api/security/unblock` | Remove a block created by the current user |
 | POST | `/api/telegram/webhook` | Validate Telegram webhook secret and register group membership |
 
 The webhook currently accepts group/supergroup `message` updates only. It registers the sender and group, stores Telegram update IDs for deduplication, and does not persist message text or media. A daily Cron Trigger removes update IDs older than two days. The webhook does not count messages or award progress yet.
+
+Blocking is stored per account. When matchmaking and invitation flows are implemented, either-direction blocks must exclude both accounts from random pairing and mutual invitations. The matchmaking engine is not implemented yet.
 
 The legacy pair/pet routes remain in `apps/api/src/index.ts` for migration reference but are not part of the current account-first UI. Do not use them as a substitute for account-owned features.
 
