@@ -14,7 +14,7 @@
 1. An authenticated Mini App request (`POST /api/plus/invoice`) uses the existing server session created from verified Telegram `initData`.
 2. The Worker creates a random order ID and high-entropy invoice payload, stores a pending 200 XTR order with a 15-minute expiry, then calls Telegram `createInvoiceLink`.
 3. The invoice link is returned to the Mini App and opened with `Telegram.WebApp.openInvoice`.
-4. Telegram sends `pre_checkout_query` to the webhook. The Worker checks payload, account Telegram ID, fixed amount, XTR currency, pending order state, expiry and that the invoice link was issued. It calls `answerPreCheckoutQuery` within Telegram's 10-second deadline and stores the approved query.
+4. Telegram sends `pre_checkout_query` to the webhook. The Worker checks payload, account Telegram ID, fixed amount, XTR currency, pending order state, expiry and that the invoice link was issued. It stores the approval before calling `answerPreCheckoutQuery` within Telegram's 10-second deadline. A partial unique index allows at most one approved pre-checkout per order; duplicate delivery of the same query ID is idempotent, while a second distinct approved query for that invoice is rejected.
 5. Telegram sends a `message.successful_payment` service message after a successful charge. The Worker verifies private chat, sender account, payload, approved pre-checkout, amount, currency and Telegram charge ID.
 6. A single D1 batch inserts the payment ledger row, marks the order paid, inserts the Plus entitlement with an expiry 30 days after the later of now or the existing active expiry, records the 250-Coins ledger credit, and updates the account wallet. Unique constraints on order, charge ID, update ID and idempotency keys prevent duplicate delivery from extending Plus or awarding Coins twice.
 7. `GET /api/account` reports only a server-confirmed active entitlement and returns recent payment history. The Mini App does not set Plus locally.
@@ -32,6 +32,7 @@
 - An authenticated administrator can request a refund through `POST /api/admin/plus/refund`.
 - The Worker marks the payment refunded and revokes only the Plus entitlement tied to that charge. A later independent paid period remains intact.
 - Incoming `message.refunded_payment` service updates are also processed idempotently.
+- If Telegram confirms a refund but local D1 reconciliation fails, the admin endpoint returns a retryable 503 instead of falsely reporting completion. The webhook refund update can complete reconciliation; verify the payment ledger and entitlement before closing the support case.
 - Refunds do not reverse Coins already spent or alter historical game outcomes. A manual support policy for spent rewards is still required before public launch.
 
 ## Webhook configuration
