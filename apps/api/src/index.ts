@@ -661,7 +661,15 @@ async function handleAdminRefundStarPayment(request: Request, env: Env): Promise
   } catch {
     return json({ error: "Telegram refund failed; payment status was not changed" }, 502);
   }
-  await handleRefundedPaymentUpdate({ message: { refunded_payment: { telegram_payment_charge_id: body.telegramPaymentChargeId } } }, env);
+  const reconciliation = await handleRefundedPaymentUpdate(
+    { message: { refunded_payment: { telegram_payment_charge_id: body.telegramPaymentChargeId } } },
+    env
+  );
+  if (!reconciliation.ok) {
+    return json({
+      error: "Telegram accepted the refund, but the local payment ledger and Plus entitlement could not be reconciled. Retry after webhook delivery or contact support."
+    }, 503);
+  }
   return json({ refunded: true });
 }
 
