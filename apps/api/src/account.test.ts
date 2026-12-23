@@ -274,14 +274,10 @@ describe("POST /api/telegram/webhook", () => {
           calls.push(...(statements as typeof calls));
           batchNumber += 1;
           if (batchNumber === 1) {
-            return [
-              { meta: { changes: options?.firstInsertChanges ?? 1 } },
-              { meta: { changes: 1 } },
-              { meta: { changes: 1 } },
-              { meta: { changes: 1 } }
-            ];
+            return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }, { meta: { changes: 1 } }];
           }
           return [
+            { meta: { changes: options?.firstInsertChanges ?? 1 } },
             { meta: { changes: options?.messageInsertChanges ?? 1 } },
             { meta: { changes: options?.messageInsertChanges ?? 1 } },
             { meta: { changes: options?.messageInsertChanges ?? 1 } },
@@ -322,8 +318,8 @@ describe("POST /api/telegram/webhook", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true, duplicate: false, registered: true, counted: true, scope: "account", limit: 5000 });
     expect(fake.calls).toHaveLength(8);
-    expect(fake.calls[0].query).toContain("telegram_processed_updates");
-    expect(fake.calls[3].query).toContain("telegram_group_memberships");
+    expect(fake.calls[2].query).toContain("telegram_group_memberships");
+    expect(fake.calls[3].query).toContain("telegram_processed_updates");
     expect(fake.calls[4].query).toContain("telegram_counted_messages");
     expect(fake.calls[5].query).toContain("account_message_usage_state");
     expect(JSON.stringify(fake.calls)).not.toContain("this message body must not be persisted");
@@ -371,8 +367,8 @@ describe("POST /api/telegram/webhook", () => {
       headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
       body: JSON.stringify({ ...update, update_id: 987654330 })
     }), env);
-    await expect(response.json()).resolves.toMatchObject({ counted: false, reason: "plus_group_timezone_not_configured" });
-    expect(fake.calls).toHaveLength(4);
+    expect(response.status).toBe(503);
+    expect(fake.calls).toHaveLength(3);
   });
 
   it("does not count messages outside the account's selected primary group", async () => {
@@ -384,7 +380,7 @@ describe("POST /api/telegram/webhook", () => {
       body: JSON.stringify({ ...update, update_id: 987654331 })
     }), env);
     await expect(response.json()).resolves.toMatchObject({ counted: false, reason: "not_primary_group" });
-    expect(fake.calls).toHaveLength(4);
+    expect(fake.calls).toHaveLength(3);
   });
 
   it("deduplicates the Telegram chat/message pair even if a different update ID is received", async () => {
@@ -396,6 +392,7 @@ describe("POST /api/telegram/webhook", () => {
       body: JSON.stringify({ ...update, update_id: 987654332 })
     }), env);
     await expect(response.json()).resolves.toMatchObject({ counted: false, scope: "account", limit: 5000 });
+    expect(fake.calls[3].query).toContain("INSERT OR IGNORE INTO telegram_processed_updates");
     expect(fake.calls[4].query).toContain("INSERT OR IGNORE INTO telegram_counted_messages");
   });
 
