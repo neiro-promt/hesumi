@@ -170,7 +170,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   const results = await env.DB.batch([
     env.DB.prepare(
       "INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)"
-    ).bind(update.update_id),
+    ).bind(update.update_id as number),
     env.DB.prepare(
       "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
     ).bind(telegramId, firstName, username),
