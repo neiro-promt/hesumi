@@ -4,7 +4,7 @@ import worker from "./index";
 const SECRET = "account-test-session-secret-with-32-bytes";
 
 async function makeSession(telegramId: string): Promise<string> {
-  const payload = btoa(JSON.stringify({
+  })).replace(/=/g, "").replaceAll("+", "-").replaceAll("/", "_");
     sub: telegramId,
     exp: Math.floor(Date.now() / 1000) + 3600
   })).replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
