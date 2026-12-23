@@ -15,6 +15,7 @@ Implemented:
 - One-active-character-per-account database constraint.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
+- Pure, tested daily message allowance logic and a Moscow-time usage-date function; the webhook does not apply the limits until countability rules are finalized.
 - Authenticated `GET /api/account` for account profile, observed groups, character collection and wallet state.
 - Authenticated active-character switching and an evolution control in the account UI.
 - Authenticated `PUT /api/account/primary-group` for selecting a group already observed for that account.
