@@ -166,3 +166,30 @@ footer span { color: #d89c86; margin: 0 5px; }
 @media (max-width: 360px) {
   .evolve-button, .activate-button { max-width: 130px; font-size: 6px; }
 }
+
+.block-form { display: grid; gap: 8px; }
+.block-form input {
+  width: 100%; height: 43px; padding: 0 11px;
+  border: 1px solid #e6d9c9; border-radius: 10px; outline: none;
+  background: #fffaf3; color: var(--choco); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.block-form input:focus { border-color: #d7a38f; box-shadow: 0 0 0 3px #f5c9b833; }
+.block-form input::placeholder { color: #b19d8f; }
+.block-button {
+  min-height: 40px; border: 1px solid #efd6c9; border-radius: 10px;
+  background: #fff0e7; color: #956b5b;
+  font: 800 8px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .6px; cursor: pointer;
+}
+.block-list { display: grid; gap: 7px; margin-top: 13px; }
+.block-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 9px;
+  padding: 10px; border: 1px solid #eee5da; border-radius: 11px; background: #fffaf3;
+}
+.block-row>div { min-width: 0; display: grid; gap: 3px; }
+.block-row strong { color: var(--choco); font: 700 11px Georgia, serif; }
+.block-row small { color: var(--muted); font: 8px ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+.block-row button {
+  flex: 0 0 auto; padding: 7px 8px; border: 1px solid #e8d8ca; border-radius: 8px;
+  background: #fff; color: #947a6a; font: 800 7px ui-monospace, SFMono-Regular, Consolas, monospace; cursor: pointer;
+}
+.block-button:disabled, .block-row button:disabled { opacity: .5; cursor: not-allowed; }
