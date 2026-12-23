@@ -36,9 +36,11 @@ Accepts `{"chatId":"-1001234567890"}`. The group must already have been observed
 
 The webhook currently does not increment message counters, award progress, or enforce daily caps. Those behaviors remain disabled until the exact countable-message definition and base message-to-progress formula are approved.
 
-## Evolution domain
+## Evolution domain and transaction API
 
-`apps/api/src/domain/evolution.ts` provides a pure, side-effect-free decision function for the approved stage prices. It validates the supplied balance and returns the next stage and remaining balance; persistence code must re-check ownership and funds atomically before a transaction.
+`apps/api/src/domain/evolution.ts` provides a pure, side-effect-free decision function for the approved stage prices. It validates the supplied balance and returns the next stage and remaining balance.
+
+`POST /api/characters/evolve` evolves only the authenticated account's active, owned character. It re-checks character stage and wallet balance in an idempotent D1 batch, writes a negative account ledger entry, deducts the approved price and updates the stage. Repeated requests with the same idempotency key return the prior result. Missing wallets are not created automatically and no starting Coins are granted.
 
 ## Intentionally not implemented yet
 
