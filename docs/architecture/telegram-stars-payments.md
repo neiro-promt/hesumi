@@ -33,7 +33,7 @@
 - The Worker marks the payment refunded and revokes only the Plus entitlement tied to that charge. A later independent paid period remains intact.
 - Incoming `message.refunded_payment` service updates are also processed idempotently.
 - If Telegram confirms a refund but local D1 reconciliation fails, the admin endpoint returns a retryable 503 instead of falsely reporting completion. The webhook refund update can complete reconciliation; verify the payment ledger and entitlement before closing the support case.
-- Refunds do not reverse Coins already spent or alter historical game outcomes. A manual support policy for spent rewards is still required before public launch.
+- Refunds currently do not reverse the 250-Coins purchase reward at all: both unspent and spent Coins remain in the account. No clawback or negative-balance rule is implemented. This is an unresolved economy/support policy and must be explicitly decided before public sales.
 
 ## Payment support
 Telegram's digital-goods guidance requires bots and Mini Apps to support payment questions through `/paysupport`. The webhook responds to this private-chat command with the configured `SUPPORT_CONTACT`. Set a real, monitored support contact before public sales; without it the bot can only report that support is not configured.
