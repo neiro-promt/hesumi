@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import WebApp from "@twa-dev/sdk";
 import { CharacterSprite } from "./CharacterSprite";
 import type { CharacterSpriteId } from "./CharacterSprite";
+import { getCharacterGreeting } from "./character-interactions";
 
 type ApiStatus = "checking" | "ready" | "unavailable";
 type Account = {
@@ -172,6 +173,7 @@ export default function AccountApp() {
   const [blockInput, setBlockInput] = useState("");
   const [adminData, setAdminData] = useState<AdminData | null>(null);
   const [banReason, setBanReason] = useState("");
+  const [greetingCharacterId, setGreetingCharacterId] = useState<CharacterSpriteId | null>(null);
 
   const loadAccount = useCallback(async (sessionToken: string) => {
     const data = await fetchAccount(sessionToken);
@@ -533,6 +535,16 @@ export default function AccountApp() {
                       {character.isActive ? (
                         <div className="character-actions">
                           <span className="active-label">АКТИВЕН</span>
+                          <button
+                            className="character-greet-button"
+                            disabled={busy}
+                            onClick={() => setGreetingCharacterId(character.characterId)}
+                          >
+                            ПОЗДОРОВАТЬСЯ
+                          </button>
+                          {greetingCharacterId === character.characterId && (
+                            <p className="character-greeting" role="status">{getCharacterGreeting(character.characterId)}</p>
+                          )}
                           {evolutionCosts[character.stage] === null ? (
                             <span className="max-stage-label">МАКС. СТАДИЯ</span>
                           ) : (
@@ -594,6 +606,16 @@ export default function AccountApp() {
                         <span><b>Взаимодействие</b>{meta.interaction}</span>
                         <span><b>Линия эволюции</b>{meta.evolution}</span>
                       </div>
+                      <button
+                        className="starter-preview-button"
+                        disabled={busy}
+                        onClick={() => setGreetingCharacterId(id as CharacterSpriteId)}
+                      >
+                        ПОЗНАКОМИТЬСЯ
+                      </button>
+                      {greetingCharacterId === id && (
+                        <p className="starter-greeting" role="status">{getCharacterGreeting(id as CharacterSpriteId)}</p>
+                      )}
                       <button
                         className="starter-choose-button"
                         disabled={busy}
