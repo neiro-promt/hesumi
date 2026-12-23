@@ -227,3 +227,86 @@ footer span { color: #d89c86; margin: 0 5px; }
   .admin-stats strong { font-size: 14px; }
   .admin-stats small { font-size: 7px; }
 }
+
+/* First-run character selection */
+.starter-selection { display: grid; gap: 13px; }
+.starter-intro {
+  position: relative; padding: 14px; border: 1px solid #e8dfd3; border-radius: 14px;
+  background: linear-gradient(135deg, #f1f8f7, #fff4ed 58%, #f5f3e7);
+}
+.starter-sparkle { position: absolute; top: 12px; right: 14px; color: #d99d83; font-size: 19px; }
+.starter-intro h3 { margin: 0 25px 7px 0; color: var(--choco); font: 700 17px Georgia, serif; }
+.starter-intro p { margin: 0 0 10px; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.starter-stage-note {
+  display: inline-flex; padding: 5px 7px; border: 1px solid #e6d9c9; border-radius: 999px;
+  background: #ffffffa8; color: #967767; font: 800 7px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .4px;
+}
+.starter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.starter-card {
+  min-width: 0; padding: 10px; border: 1px solid #e9e1d7; border-radius: 14px;
+  background: #fffdf9; box-shadow: 0 4px 12px #71594b0a;
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+}
+.starter-card-kitten { background: linear-gradient(180deg, #f1f8fb, #fffdf9 62%); }
+.starter-card-dog { background: linear-gradient(180deg, #fdf2e9, #fffdf9 62%); }
+.starter-card-rabbit { background: linear-gradient(180deg, #fbf0f5, #fffdf9 62%); }
+.starter-card-dragon { background: linear-gradient(180deg, #f3f0fa, #fffdf9 62%); }
+.starter-card-slime { background: linear-gradient(180deg, #eff8ed, #fffdf9 62%); }
+.starter-card-panda { background: linear-gradient(180deg, #f3f4ef, #fffdf9 62%); }
+.starter-card-ghost { background: linear-gradient(180deg, #f2f0fa, #fffdf9 62%); }
+.starter-card-turtle { background: linear-gradient(180deg, #eef5e9, #fffdf9 62%); }
+.starter-art {
+  position: relative; min-height: 82px; display: grid; place-items: center;
+  border: 1px solid #ffffffb8; border-radius: 10px; background: #ffffffa3;
+}
+.starter-emoji { display: inline-block; font-size: 39px; line-height: 1.25; transform-origin: 50% 80%; }
+.starter-stage-pill {
+  position: absolute; right: 5px; bottom: 5px; padding: 4px 6px; border-radius: 999px;
+  background: #ffffffd9; color: #8d7b6e; font: 800 6px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .5px;
+}
+.starter-card-title { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
+.starter-card-title h3 { margin: 0; color: var(--choco); font: 700 13px Georgia, serif; }
+.starter-card-title span { color: #a17d6c; font-size: 8px; text-align: right; }
+.starter-description { min-height: 43px; margin: 0; color: #79695f; font-size: 9px; line-height: 1.45; }
+.starter-details { display: grid; gap: 6px; }
+.starter-details span { display: grid; gap: 2px; color: #8e7c70; font-size: 8px; line-height: 1.35; }
+.starter-details b { color: #a17d6c; font-size: 7px; font-weight: 800; text-transform: uppercase; letter-spacing: .35px; }
+.starter-choose-button {
+  width: 100%; min-height: 35px; margin-top: auto; padding: 7px 5px;
+  border: 1px solid #d5e2c8; border-radius: 9px; background: #edf5e6;
+  color: #607d54; font: 800 7px ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: .25px; cursor: pointer;
+}
+.starter-choose-button:active { transform: translateY(1px); }
+.starter-choose-button:disabled { opacity: .55; cursor: wait; }
+.starter-footnote { margin: 0 2px; color: #9a887b; font-size: 8px; line-height: 1.5; text-align: center; }
+
+/* Distinct idle motions for the eight character personalities. */
+.starter-motion-kitten { animation: hesumi-kitten-curious 2.7s ease-in-out infinite; }
+.starter-motion-dog { animation: hesumi-dog-wag 2.1s ease-in-out infinite; }
+.starter-motion-rabbit { animation: hesumi-rabbit-hop 2.4s ease-in-out infinite; }
+.starter-motion-dragon { animation: hesumi-dragon-flutter 2.2s ease-in-out infinite; }
+.starter-motion-slime { animation: hesumi-slime-wobble 1.8s ease-in-out infinite; }
+.starter-motion-panda { animation: hesumi-panda-sway 3s ease-in-out infinite; }
+.starter-motion-ghost { animation: hesumi-ghost-float 2.6s ease-in-out infinite; }
+.starter-motion-turtle { animation: hesumi-turtle-peek 3.2s ease-in-out infinite; }
+@keyframes hesumi-kitten-curious { 0%,100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-4px) rotate(6deg); } }
+@keyframes hesumi-dog-wag { 0%,100% { transform: rotate(0); } 30% { transform: rotate(-7deg); } 65% { transform: rotate(7deg); } }
+@keyframes hesumi-rabbit-hop { 0%,75%,100% { transform: translateY(0); } 35% { transform: translateY(-7px); } }
+@keyframes hesumi-dragon-flutter { 0%,100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-3px) rotate(5deg); } }
+@keyframes hesumi-slime-wobble { 0%,100% { transform: scale(1,1) rotate(0); } 35% { transform: scale(1.08,.94) rotate(-4deg); } 70% { transform: scale(.95,1.06) rotate(4deg); } }
+@keyframes hesumi-panda-sway { 0%,100% { transform: rotate(0); } 50% { transform: rotate(4deg) translateY(-2px); } }
+@keyframes hesumi-ghost-float { 0%,100% { transform: translateY(2px); } 50% { transform: translateY(-6px); } }
+@keyframes hesumi-turtle-peek { 0%,100% { transform: translateX(0); } 50% { transform: translateX(3px) translateY(-1px); } }
+@media (max-width: 360px) {
+  .starter-grid { gap: 7px; }
+  .starter-card { padding: 8px; gap: 7px; }
+  .starter-art { min-height: 72px; }
+  .starter-emoji { font-size: 34px; }
+  .starter-card-title h3 { font-size: 12px; }
+  .starter-description { font-size: 8px; }
+  .starter-details span { font-size: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .starter-emoji { animation: none !important; }
+}
