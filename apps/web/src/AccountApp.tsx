@@ -31,6 +31,13 @@ type BlockedAccount = {
   username: string | null;
   createdAt: string;
 };
+type CharacterAcquisition = {
+  characterInstanceId: string;
+  characterId: string;
+  source: string;
+  sourceReference: string | null;
+  acquiredAt: string;
+};
 type AdminAccount = {
   telegram_id: string;
   first_name: string;
@@ -53,20 +60,79 @@ type AccountData = {
   groups: Group[];
   blocks: BlockedAccount[];
   characters: Character[];
+  characterAcquisitions: CharacterAcquisition[];
   wallet: { balance: number } | null;
 };
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "";
 
-const characterMeta: Record<string, { name: string; trait: string; emoji: string }> = {
-  kitten: { name: "Котёнок", trait: "Любопытный", emoji: "🐱" },
-  dog: { name: "Собачка", trait: "Преданная", emoji: "🐶" },
-  rabbit: { name: "Заяц", trait: "Застенчивый", emoji: "🐰" },
-  dragon: { name: "Дракончик", trait: "Смелый", emoji: "🐉" },
-  slime: { name: "Слайм", trait: "Игривый", emoji: "🫧" },
-  panda: { name: "Панда", trait: "Спокойная", emoji: "🐼" },
-  ghost: { name: "Призрак", trait: "Озорной", emoji: "👻" },
-  turtle: { name: "Черепаха", trait: "Мудрая", emoji: "🐢" }
+const characterMeta: Record<string, {
+  name: string;
+  trait: string;
+  emoji: string;
+  silhouette: string;
+  description: string;
+  emotion: string;
+  interaction: string;
+  evolution: string;
+  animation: string;
+}> = {
+  kitten: {
+    name: "Котёнок", trait: "Любопытный", emoji: "🐱", animation: "kitten",
+    silhouette: "Острые ушки, круглая мордочка и длинный гибкий хвост.",
+    description: "Маленький исследователь, который замечает каждую деталь и тянется к новому.",
+    emotion: "Любопытство", interaction: "Охотно исследует незнакомые предметы.",
+    evolution: "От внимательного малыша к ловкому хранителю маленьких тайн."
+  },
+  dog: {
+    name: "Собачка", trait: "Преданная", emoji: "🐶", animation: "dog",
+    silhouette: "Мягкие висячие ушки, округлая мордочка и крепкие лапки.",
+    description: "Верный друг, который всегда рядом и первым встречает тебя радостно.",
+    emotion: "Преданность", interaction: "Радостно откликается на приветствие.",
+    evolution: "От верного малыша к надёжному защитнику друзей."
+  },
+  rabbit: {
+    name: "Зайчик", trait: "Застенчивый", emoji: "🐰", animation: "rabbit",
+    silhouette: "Два длинных ушка, маленький носик и лёгкие задние лапки.",
+    description: "Нежный мечтатель: сначала присматривается, а потом раскрывается и доверяет.",
+    emotion: "Застенчивость", interaction: "Сначала прячется, затем любопытно выглядывает.",
+    evolution: "От тихого малыша к уверенному исследователю лесных троп."
+  },
+  dragon: {
+    name: "Дракончик", trait: "Смелый", emoji: "🐉", animation: "dragon",
+    silhouette: "Маленькие рожки, крылья, чешуя и закрученный хвост.",
+    description: "Смелый искатель приключений с тёплой искрой внутри.",
+    emotion: "Отвага", interaction: "Любит яркие вспышки и игровые вызовы.",
+    evolution: "От искристого малыша к отважному хранителю своего мира."
+  },
+  slime: {
+    name: "Слайм", trait: "Игривый", emoji: "🫧", animation: "slime",
+    silhouette: "Полупрозрачное округлое тело, мягкие края и блестящие глазки.",
+    description: "Пружинистый комочек радости, который превращает всё вокруг в игру.",
+    emotion: "Веселье", interaction: "Меняет форму и подпрыгивает от внимания.",
+    evolution: "От крошечной капли к сияющему комочку чистой энергии."
+  },
+  panda: {
+    name: "Панда", trait: "Спокойная", emoji: "🐼", animation: "panda",
+    silhouette: "Пухлое тело, круглые ушки и узнаваемые тёмные пятнышки.",
+    description: "Спокойный и добрый спутник, рядом с которым всегда уютно.",
+    emotion: "Умиротворение", interaction: "Любит тихие прикосновения и спокойные паузы.",
+    evolution: "От мирного малыша к заботливому хранителю бамбуковой рощи."
+  },
+  ghost: {
+    name: "Призрак", trait: "Озорной", emoji: "👻", animation: "ghost",
+    silhouette: "Лёгкая парящая форма, волнистый низ и озорные глазки.",
+    description: "Безобидный проказник, который обожает сюрпризы и смешные появления.",
+    emotion: "Озорство", interaction: "Игриво исчезает и появляется снова.",
+    evolution: "От таинственного малыша к весёлому духу приключений."
+  },
+  turtle: {
+    name: "Черепашка", trait: "Мудрая", emoji: "🐢", animation: "turtle",
+    silhouette: "Прочный панцирь, небольшая голова и короткие устойчивые лапки.",
+    description: "Мудрая и терпеливая спутница, которая не спешит и замечает главное.",
+    emotion: "Мудрость", interaction: "Неспешно выглядывает из панциря при знакомстве.",
+    evolution: "От древнего яйца к мудрому хранителю спокойствия и времени."
+  }
 };
 
 const evolutionCosts: Record<Character["stage"], number | null> = {
@@ -256,6 +322,29 @@ export default function AccountApp() {
     }
   };
 
+  const chooseStarterCharacter = async (characterId: string) => {
+    if (!token || busy) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/characters/choose-starter`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ characterId })
+      });
+      const result = await response.json() as { error?: string; alreadySelected?: boolean; character?: { characterId: string } };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось выбрать первого персонажа.");
+      await loadAccount(token);
+      const selected = characterMeta[result.character?.characterId ?? characterId];
+      setMessage(result.alreadySelected
+        ? `${selected?.name ?? "Персонаж"} уже сохранён в твоём аккаунте.`
+        : `${selected?.name ?? "Персонаж"} стал твоим первым питомцем. Выбор сохранён за Telegram-аккаунтом!`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось выбрать первого персонажа.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const evolveCharacter = async (characterInstanceId: string) => {
     if (!token) return;
     setBusy(true);
@@ -437,7 +526,7 @@ export default function AccountApp() {
                   const meta = characterMeta[character.characterId] ?? { name: character.characterId, trait: "", emoji: "✦" };
                   return (
                     <article className={character.isActive ? "character-row active" : "character-row"} key={character.id}>
-                      <span className="character-emoji">{meta.emoji}</span>
+                      <span className={`character-emoji starter-motion-${meta.animation}`}>{meta.emoji}</span>
                       <span className="character-copy"><strong>{meta.name}</strong><small>{meta.trait} · {stageLabels[character.stage]}</small></span>
                       {character.isActive ? (
                         <div className="character-actions">
@@ -471,11 +560,49 @@ export default function AccountApp() {
                   );
                 })}
               </div>
+            ) : accountData.characterAcquisitions.some((item) => item.source === "starter_selection") ? (
+              <div className="empty-state character-empty" role="status">
+                <span className="empty-illustration">✦</span>
+                <p>Твой первый выбор уже сохранён.</p>
+                <small>Мы нашли запись о получении персонажа, но его карточка пока недоступна. Новый стартовый выбор не будет создан, чтобы не потерять историю аккаунта.</small>
+              </div>
             ) : (
-              <div className="empty-state character-empty">
-                <span className="empty-illustration">✿</span>
-                <p>Твоя история с персонажем скоро начнётся.</p>
-                <small>Коллекция пока пуста. Мы не назначаем персонажа автоматически — правило первого получения ещё готовится.</small>
+              <div className="starter-selection">
+                <div className="starter-intro">
+                  <span className="starter-sparkle">✦</span>
+                  <h3>Выбери своего первого питомца</h3>
+                  <p>Все восемь персонажей доступны бесплатно. Выбранный питомец станет активным и останется с тобой после перезапуска и на других устройствах.</p>
+                  <span className="starter-stage-note">ПЕРВАЯ СТАДИЯ · ЯЙЦО · БЕСПЛАТНО</span>
+                </div>
+                <div className="starter-grid">
+                  {Object.entries(characterMeta).map(([id, meta]) => (
+                    <article className={`starter-card starter-card-${id}`} key={id}>
+                      <div className="starter-art">
+                        <span className={`starter-emoji starter-motion-${meta.animation}`} aria-hidden="true">{meta.emoji}</span>
+                        <span className="starter-stage-pill">ЯЙЦО</span>
+                      </div>
+                      <div className="starter-card-title">
+                        <h3>{meta.name}</h3>
+                        <span>{meta.trait}</span>
+                      </div>
+                      <p className="starter-description">{meta.description}</p>
+                      <div className="starter-details">
+                        <span><b>Облик</b>{meta.silhouette}</span>
+                        <span><b>Эмоция</b>{meta.emotion}</span>
+                        <span><b>Взаимодействие</b>{meta.interaction}</span>
+                        <span><b>Линия эволюции</b>{meta.evolution}</span>
+                      </div>
+                      <button
+                        className="starter-choose-button"
+                        disabled={busy}
+                        onClick={() => void chooseStarterCharacter(id)}
+                      >
+                        {busy ? "СОХРАНЯЕМ…" : "ВЫБРАТЬ БЕСПЛАТНО"}
+                      </button>
+                    </article>
+                  ))}
+                </div>
+                <p className="starter-footnote">Выбор сохраняется на сервере за твоим Telegram-аккаунтом. Повторный запуск приложения его не сбросит.</p>
               </div>
             )}
             <div className="character-catalog" aria-label="Каталог персонажей">
