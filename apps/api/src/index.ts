@@ -2,6 +2,7 @@ interface Env {
   DB: D1Database;
   BOT_TOKEN: string;
   SESSION_SECRET: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
   ADMIN_TELEGRAM_IDS?: string;
 }
 
@@ -112,6 +113,107 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
   return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
 }
 
+async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
+  const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET;
+  if (!webhookSecret || webhookSecret.length < 32) {
+    return json({ error: "Telegram webhook is not configured with a sufficiently strong secret" }, 503);
+  }
+  const suppliedSecret = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
+  if (!constantTimeEqual(webhookSecret, suppliedSecret)) return json({ error: "Invalid webhook secret" }, 401);
+
+  const rawBody = await request.text();
+  if (rawBody.length > 262144) return json({ error: "Update payload is too large" }, 413);
+
+  let update: {
+    update_id?: unknown;
+    message?: {
+      from?: { id?: unknown; is_bot?: unknown; first_name?: unknown; username?: unknown };
+      chat?: { id?: unknown; type?: unknown; title?: unknown };
+    };
+  };
+  try {
+    update = JSON.parse(rawBody) as typeof update;
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+
+  if (!Number.isSafeInteger(update.update_id) || (update.update_id as number) < 0) {
+    return json({ error: "Invalid Telegram update ID" }, 400);
+  }
+
+  const message = update.message;
+  const sender = message?.from;
+  const chat = message?.chat;
+  if (
+    !sender ||
+    sender.is_bot === true ||
+    !Number.isSafeInteger(sender.id) ||
+    !chat ||
+    !Number.isSafeInteger(chat.id) ||
+    (chat.type !== "group" && chat.type !== "supergroup")
+  ) {
+    return json({ ok: true, ignored: true });
+  }
+
+  const telegramId = String(sender.id);
+  const chatId = String(chat.id);
+  const firstName = typeof sender.first_name === "string" && sender.first_name.trim()
+    ? sender.first_name.trim().slice(0, 64)
+    : "Telegram user";
+  const username = typeof sender.username === "string" && sender.username.trim()
+    ? sender.username.trim().slice(0, 32)
+    : null;
+  const chatTitle = typeof chat.title === "string" && chat.title.trim()
+    ? chat.title.trim().slice(0, 255)
+    : null;
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)"
+    ).bind(update.update_id),
+    env.DB.prepare(
+      "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
+    ).bind(telegramId, firstName, username),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO account_profiles (user_id) SELECT id FROM users WHERE telegram_id = ?"
+    ).bind(telegramId),
+    env.DB.prepare(
+      "INSERT INTO telegram_group_memberships (user_id, chat_id, chat_title, chat_type) SELECT id, ?, ?, ? FROM users WHERE telegram_id = ? ON CONFLICT(user_id, chat_id) DO UPDATE SET chat_title = excluded.chat_title, chat_type = excluded.chat_type, last_seen_at = CURRENT_TIMESTAMP"
+    ).bind(chatId, chatTitle, chat.type, telegramId)
+  ]);
+
+  return json({
+    ok: true,
+    duplicate: ((results[0] as D1Change)?.meta?.changes ?? 0) === 0,
+    registered: true
+  });
+}
+
+async function handleSelectPrimaryGroup(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { chatId?: unknown };
+  try {
+    body = await request.json() as { chatId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.chatId !== "string" || !/^-?\\d{1,20}$/.test(body.chatId)) {
+    return json({ error: "Invalid group ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const updated = await env.DB.prepare(
+    "UPDATE account_profiles SET primary_group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND EXISTS (SELECT 1 FROM telegram_group_memberships WHERE user_id = ? AND chat_id = ?)"
+  ).bind(body.chatId, user.id, user.id, body.chatId).run();
+  if ((updated.meta?.changes ?? 0) !== 1) {
+    return json({ error: "This group has not been observed for your account yet" }, 404);
+  }
+  return json({ updated: true, primaryGroupId: body.chatId });
+}
+
 async function handleAccountOverview(env: Env, session: Session): Promise<Response> {
   const account = await env.DB.prepare(
     "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
@@ -127,7 +229,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
   }>();
   if (!account) return json({ error: "User not found" }, 404);
 
-  const [characters, wallet] = await Promise.all([
+  const [characters, groups, wallet] = await Promise.all([
     env.DB.prepare(
       "SELECT id, character_id, stage, is_active, created_at FROM account_characters WHERE user_id = ? ORDER BY created_at, id"
     ).bind(account.id).all<{
@@ -136,6 +238,15 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       stage: string;
       is_active: number;
       created_at: string;
+    }>(),
+    env.DB.prepare(
+      "SELECT m.chat_id, m.chat_title, m.chat_type, m.last_seen_at, CASE WHEN p.primary_group_id = m.chat_id THEN 1 ELSE 0 END AS is_primary FROM telegram_group_memberships m JOIN account_profiles p ON p.user_id = m.user_id WHERE m.user_id = ? ORDER BY m.last_seen_at DESC, m.chat_id"
+    ).bind(account.id).all<{
+      chat_id: string;
+      chat_title: string | null;
+      chat_type: string;
+      last_seen_at: string;
+      is_primary: number;
     }>(),
     env.DB.prepare(
       "SELECT balance FROM account_coin_wallets WHERE user_id = ?"
@@ -158,6 +269,13 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       stage: character.stage,
       isActive: character.is_active === 1,
       createdAt: character.created_at
+    })),
+    groups: groups.results.map((group) => ({
+      chatId: group.chat_id,
+      title: group.chat_title,
+      type: group.chat_type,
+      lastSeenAt: group.last_seen_at,
+      isPrimary: group.is_primary === 1
     })),
     wallet: wallet ? { balance: wallet.balance } : null
   });
@@ -819,11 +937,12 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/api/health") return json({ service: "hesumi-api", status: "ok" });
+    if (request.method === "POST" && url.pathname === "/api/telegram/webhook") return handleTelegramWebhook(request, env);
     if (request.method === "POST" && url.pathname === "/api/auth/telegram") {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -852,6 +971,7 @@ export default {
         return json({ error: "Not found" }, 404);
       }
       if (request.method === "GET" && url.pathname === "/api/account") return handleAccountOverview(env, session);
+      if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
