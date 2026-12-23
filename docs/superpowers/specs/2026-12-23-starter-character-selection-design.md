@@ -59,7 +59,7 @@ Each character keeps the already-approved five-stage progression: Яйцо → �
 - When the authenticated collection is empty, show a dedicated selection screen with all eight cards, their display name and personality, and an explicit choose action.
 - After success, reload the account from the server and show the selected character as active.
 - On refresh/re-authentication, render the server's saved character and do not show onboarding again.
-- Use the existing pastel Tamagotchi / pixel-RPG direction. Existing emoji are provisional placeholders; final original pixel sprites and per-stage animation assets remain a separate visual-asset task.
+- Use the existing pastel Tamagotchi / pixel-RPG direction. The first implementation uses eight original crisp-edge SVG silhouettes with stage-aware variants and distinct CSS idle motions. Richer frame-by-frame sprite sheets, expression states and bespoke interaction animations remain a separate polish task.
 
 ## Security and integrity
 
