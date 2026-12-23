@@ -260,6 +260,14 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         """INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved)
         VALUES ('precheckout-1', 'stars-order-1', 1, 1)"""
     )
+    try:
+        db.execute(
+            "INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES ('precheckout-duplicate-order', 'stars-order-1', 1, 1)"
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("A Stars invoice payload must have at most one approved pre-checkout")
     db.execute("SAVEPOINT stars_payment_atomicity")
     db.execute(
         """INSERT OR IGNORE INTO telegram_star_payments
@@ -908,7 +916,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1/config checks passed: 16 migrations, account profiles/timezones/characters/acquisition history/wallets, Free 5,000 and shared Plus 7,500 counter caps, subscription idempotency, Telegram update/message deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
+    print("D1/config checks passed: 17 migrations, account profiles/timezones/characters/acquisition history/wallets, Free 5,000 and shared Plus 7,500 counter caps, subscription idempotency, Telegram update/message deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
