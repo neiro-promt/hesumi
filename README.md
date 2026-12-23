@@ -16,7 +16,8 @@ Implemented:
 - Allowlisted admin dashboard with account metrics, account listing and audited ban/unban controls.
 - One-active-character-per-account database constraint.
 - Free one-time starter selection: every new Telegram account chooses one of eight characters at Egg stage; the server persists the selection and acquisition history, and retries cannot replace it.
-- Eight-card first-run selection UI with per-character personality, silhouette description, emotion, interaction cue, evolution flavour and distinct idle motion.
+- Eight-card first-run selection UI with per-character personality, original crisp-edge SVG silhouette, emotion, interaction cue, evolution flavour and distinct idle motion.
+- Eight original character sprite designs with stage-aware visual variants across Egg, Baby, Child, Teen and Adult.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
 - Pure, tested daily message allowance logic and a Moscow-time usage-date function; the webhook does not apply the limits until countability rules are finalized.
@@ -188,7 +189,7 @@ GitHub Actions runs the migration validator, dependency audit, TypeScript checks
 4. Define acquisition methods for the remaining seven characters without changing the free starter choice.
 5. Build the account-owned Market, inventory and room systems after item categories/effects are finalized.
 6. Implement friends, rooms and multiplayer; add ELO only after the remaining rating rules are finalized.
-7. Produce final pixel-art character sprites and five-stage artwork. Current starter cards have distinct descriptions and idle motions, but their emoji artwork remains provisional.
+7. Refine the original eight SVG character sprites into polished pixel-art sprite sheets, richer frame-by-frame stage animations and interactive expression states.
 8. Prepare and verify the zero-cost Cloudflare deployment, then complete BotFather and webhook setup.
 
 Do not claim HESUMI is deployed or launch-ready until the Worker, D1 database, Telegram bot, webhook and production user flows have all been configured and tested.
