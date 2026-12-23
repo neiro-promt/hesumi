@@ -233,6 +233,7 @@ describe("POST /api/telegram/webhook", () => {
     primaryGroupId?: string | null;
     accountTimeZone?: string;
     plus?: boolean;
+    expiredPlus?: boolean;
     groupTimeZone?: string | null;
   }) {
     const calls: Array<{ query: string; values: unknown[] }> = [];
@@ -262,7 +263,8 @@ describe("POST /api/telegram/webhook", () => {
               if (query.includes("FROM account_plus_subscriptions")) {
                 return { results: options?.plus ? [{
                   provider: "telegram_stars", status: "active",
-                  startsAt: "2026-12-01 00:00:00", expiresAt: "2027-01-01 00:00:00"
+                  startsAt: options?.expiredPlus ? "2026-11-01T00:00:00.000Z" : "2026-12-01T00:00:00.000Z",
+                  expiresAt: options?.expiredPlus ? "2026-12-01T00:00:00.000Z" : "2027-01-01T00:00:00.000Z"
                 }] as T[] : [] as T[] };
               }
               return { results: [] as T[] };
@@ -357,6 +359,19 @@ describe("POST /api/telegram/webhook", () => {
     await expect(response.json()).resolves.toMatchObject({ counted: true, scope: "group", limit: 7500 });
     expect(fake.calls[5].query).toContain("telegram_group_message_usage_state");
     expect(fake.calls[5].query).toContain("7500");
+  });
+
+  it("switches an expired group Plus entitlement back to independent Free counters", async () => {
+    const fake = makeWebhookDb({ plus: true, expiredPlus: true });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: 987654333 })
+    }), env);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ counted: true, scope: "account", limit: 5000 });
+    expect(fake.calls[5].query).toContain("account_message_usage_state");
   });
 
   it("does not fall back to a personal Free counter when a Plus group timezone is missing", async () => {
