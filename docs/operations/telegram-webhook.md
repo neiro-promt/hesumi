@@ -23,6 +23,7 @@ Do not commit any real token or secret.
 - TELEGRAM_WEBHOOK_SECRET: at least 32 random bytes; Telegram sends this in the webhook request header.
 - TELEGRAM_API_MODE: optional; use `test` only with a bot created in Telegram's dedicated test environment. Leave unset or set to `production` for the live Bot API.
 - SUPPORT_CONTACT: support contact displayed by the `/paysupport` command; configure a real contact before selling Plus publicly.
+- WEB_APP_ORIGINS: comma-separated exact frontend origins (for example `https://hesumi-test.pages.dev`); browser preflight requests are allowed only for listed origins.
 
 For local development, copy .dev.vars.example to apps/api/.dev.vars and fill it locally. Keep .dev.vars out of Git.
 
