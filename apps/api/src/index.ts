@@ -432,6 +432,200 @@ async function handleEvolveCharacter(request: Request, env: Env, session: Sessio
   });
 }
 
+const PLUS_PRICE_STARS = 200;
+const PLUS_PERIOD_SECONDS = 30 * 24 * 60 * 60;
+const PLUS_ORDER_TTL_SECONDS = 15 * 60;
+
+async function telegramApi<T>(env: Env, method: string, payload: Record<string, unknown>): Promise<T> {
+  if (!env.BOT_TOKEN) throw new Error("Telegram Bot API is not configured");
+  const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json() as { ok?: boolean; result?: T; description?: string };
+  if (!response.ok || !result.ok || result.result === undefined) {
+    throw new Error(result.description || `Telegram API ${method} failed`);
+  }
+  return result.result;
+}
+
+async function handleCreatePlusInvoice(env: Env, session: Session): Promise<Response> {
+  const user = await env.DB.prepare("SELECT id, telegram_id FROM users WHERE telegram_id = ?")
+    .bind(session.telegramId).first<{ id: number; telegram_id: string }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const existing = await env.DB.prepare(
+    "SELECT id, status, expires_at FROM account_plus_subscriptions WHERE user_id = ? AND status = 'active' AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP ORDER BY expires_at DESC LIMIT 1"
+  ).bind(user.id).first<{ id: string; status: string; expires_at: string }>();
+
+  const orderId = crypto.randomUUID();
+  const randomPayload = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const payload = `hesumi_plus_v1:${orderId}:${randomPayload}`;
+  await env.DB.prepare(
+    "INSERT INTO telegram_star_orders (id, user_id, payload, amount, currency, status, expires_at) VALUES (?, ?, ?, 200, 'XTR', 'pending', datetime('now', '+15 minutes'))"
+  ).bind(orderId, user.id, payload).run();
+
+  let invoiceUrl: string;
+  try {
+    invoiceUrl = await telegramApi<string>(env, "createInvoiceLink", {
+      title: "HESUMI Plus — 30 дней",
+      description: "Доступ к функциям HESUMI Plus на 30 дней. Разовая оплата, автоматическое продление отключено.",
+      payload,
+      currency: "XTR",
+      prices: [{ label: "HESUMI Plus · 30 дней", amount: PLUS_PRICE_STARS }]
+    });
+  } catch {
+    await env.DB.prepare("UPDATE telegram_star_orders SET status = 'failed' WHERE id = ? AND status = 'pending'").bind(orderId).run();
+    return json({ error: "Не удалось создать счёт Telegram Stars. Попробуй позже." }, 502);
+  }
+  await env.DB.prepare("UPDATE telegram_star_orders SET invoice_url = ? WHERE id = ? AND status = 'pending'")
+    .bind(invoiceUrl, orderId).run();
+  return json({ orderId, invoiceUrl, amount: PLUS_PRICE_STARS, currency: "XTR", periodDays: 30, autoRenew: false, alreadyActive: Boolean(existing) }, 201);
+}
+
+async function answerPreCheckout(env: Env, queryId: string, ok: boolean, errorMessage?: string): Promise<void> {
+  await telegramApi<boolean>(env, "answerPreCheckoutQuery", {
+    pre_checkout_query_id: queryId,
+    ok,
+    ...(ok ? {} : { error_message: errorMessage || "Не удалось подтвердить заказ. Создай новый счёт." })
+  });
+}
+
+async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
+  const query = update.pre_checkout_query as {
+    id?: unknown; from?: { id?: unknown }; currency?: unknown; total_amount?: unknown; invoice_payload?: unknown;
+  } | undefined;
+  if (!query || typeof query.id !== "string" || !Number.isSafeInteger(query.from?.id)
+    || typeof query.invoice_payload !== "string") return json({ ok: true, ignored: true });
+
+  const order = await env.DB.prepare(
+    "SELECT o.id, o.user_id, u.telegram_id, o.amount, o.currency, o.status, o.expires_at FROM telegram_star_orders o JOIN users u ON u.id = o.user_id WHERE o.payload = ?"
+  ).bind(query.invoice_payload).first<{
+    id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string; expires_at: string;
+  }>();
+  const valid = Boolean(order
+    && order.telegram_id === String(query.from!.id)
+    && order.amount === PLUS_PRICE_STARS
+    && order.currency === "XTR"
+    && query.total_amount === PLUS_PRICE_STARS
+    && query.currency === "XTR"
+    && order.status === "pending"
+    && Date.parse(order.expires_at.replace(" ", "T") + (order.expires_at.includes("Z") ? "" : "Z")) > Date.now());
+
+  try {
+    await answerPreCheckout(env, query.id, valid, "Заказ недействителен или истёк. Создай новый счёт HESUMI Plus.");
+  } catch {
+    return json({ error: "Could not answer Telegram pre-checkout query; Telegram may retry" }, 503);
+  }
+
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES (?, ?, ?, ?)"
+  ).bind(query.id, order?.id ?? "invalid", order?.user_id ?? 0, valid ? 1 : 0).run().catch(() => undefined);
+  return json({ ok: true, preCheckoutApproved: valid });
+}
+
+async function handleSuccessfulPaymentUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
+  const message = update.message as {
+    from?: { id?: unknown; is_bot?: unknown };
+    chat?: { type?: unknown };
+    successful_payment?: {
+      currency?: unknown; total_amount?: unknown; invoice_payload?: unknown; telegram_payment_charge_id?: unknown;
+    };
+  } | undefined;
+  const payment = message?.successful_payment;
+  if (!payment) return json({ ok: true, ignored: true });
+  if (message?.chat?.type !== "private" || !Number.isSafeInteger(message.from?.id)
+    || message.from?.is_bot !== false || typeof payment.invoice_payload !== "string"
+    || typeof payment.telegram_payment_charge_id !== "string" || !payment.telegram_payment_charge_id) {
+    return json({ error: "Invalid successful payment update" }, 400);
+  }
+
+  const order = await env.DB.prepare(
+    "SELECT o.id, o.user_id, u.telegram_id, o.amount, o.currency, o.status FROM telegram_star_orders o JOIN users u ON u.id = o.user_id WHERE o.payload = ?"
+  ).bind(payment.invoice_payload).first<{
+    id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string;
+  }>();
+  if (!order || order.telegram_id !== String(message.from!.id)
+    || order.amount !== PLUS_PRICE_STARS || order.currency !== "XTR"
+    || payment.currency !== "XTR" || payment.total_amount !== PLUS_PRICE_STARS) {
+    return json({ error: "Payment does not match a valid HESUMI Plus order" }, 400);
+  }
+
+  const paymentId = crypto.randomUUID();
+  const subscriptionId = crypto.randomUUID();
+  const updateId = update.update_id as number;
+  try {
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO telegram_star_payments (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status) SELECT ?, ?, ?, ?, ?, 200, 'XTR', 'paid' WHERE EXISTS (SELECT 1 FROM telegram_star_orders WHERE id = ? AND user_id = ? AND status = 'pending')"
+      ).bind(paymentId, order.id, order.user_id, payment.telegram_payment_charge_id, updateId, order.id, order.user_id),
+      env.DB.prepare(
+        "UPDATE telegram_star_orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending' AND changes() = 1"
+      ).bind(order.id),
+      env.DB.prepare(
+        `INSERT INTO account_plus_subscriptions
+          (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+         SELECT ?, ?, 'telegram_stars', 'active', CURRENT_TIMESTAMP,
+           datetime(MAX(unixepoch('now'), COALESCE((
+             SELECT MAX(unixepoch(expires_at)) FROM account_plus_subscriptions
+             WHERE user_id = ? AND status = 'active' AND expires_at > CURRENT_TIMESTAMP
+           ), unixepoch('now'))) + ?, 'unixepoch'),
+           ?, ?
+         WHERE changes() = 1`
+      ).bind(subscriptionId, order.user_id, order.user_id, PLUS_PERIOD_SECONDS, payment.telegram_payment_charge_id, `telegram-stars-order:${order.id}`)
+    ]);
+    const inserted = (results[0] as D1Change)?.meta?.changes ?? 0;
+    const subscriptionInserted = (results[2] as D1Change)?.meta?.changes ?? 0;
+    if (inserted === 0) {
+      const known = await env.DB.prepare("SELECT status FROM telegram_star_payments WHERE telegram_payment_charge_id = ? OR order_id = ?")
+        .bind(payment.telegram_payment_charge_id, order.id).first<{ status: string }>();
+      if (known) return json({ ok: true, duplicate: true, activated: false });
+      return json({ error: "Payment was not applied; retry delivery" }, 503);
+    }
+    if (subscriptionInserted !== 1) return json({ error: "Payment recorded but entitlement activation failed; manual reconciliation required" }, 500);
+  } catch {
+    return json({ error: "Payment processing failed; Telegram should retry this update" }, 503);
+  }
+  return json({ ok: true, duplicate: false, activated: true, periodDays: 30 });
+}
+
+async function handleRefundedPaymentUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
+  const message = update.message as { refunded_payment?: { telegram_payment_charge_id?: unknown } } | undefined;
+  const chargeId = message?.refunded_payment?.telegram_payment_charge_id;
+  if (typeof chargeId !== "string" || !chargeId) return json({ ok: true, ignored: true });
+  const payment = await env.DB.prepare(
+    "SELECT id, user_id FROM telegram_star_payments WHERE telegram_payment_charge_id = ? AND status = 'paid'"
+  ).bind(chargeId).first<{ id: string; user_id: number }>();
+  if (!payment) return json({ ok: true, duplicate: true });
+  await env.DB.batch([
+    env.DB.prepare("UPDATE telegram_star_payments SET status = 'refunded', refunded_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'paid'").bind(payment.id),
+    env.DB.prepare("UPDATE account_plus_subscriptions SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = ? AND status = 'active'").bind(chargeId)
+  ]);
+  return json({ ok: true, refunded: true });
+}
+
+async function handleAdminRefundStarPayment(request: Request, env: Env): Promise<Response> {
+  let body: { telegramPaymentChargeId?: unknown };
+  try { body = await request.json() as { telegramPaymentChargeId?: unknown }; }
+  catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.telegramPaymentChargeId !== "string" || !body.telegramPaymentChargeId) return json({ error: "Invalid charge ID" }, 400);
+  const payment = await env.DB.prepare(
+    "SELECT p.id, p.user_id, u.telegram_id FROM telegram_star_payments p JOIN users u ON u.id = p.user_id WHERE p.telegram_payment_charge_id = ? AND p.status = 'paid'"
+  ).bind(body.telegramPaymentChargeId).first<{ id: string; user_id: number; telegram_id: string }>();
+  if (!payment) return json({ error: "Paid transaction not found" }, 404);
+  try {
+    await telegramApi<boolean>(env, "refundStarPayment", {
+      user_id: Number(payment.telegram_id),
+      telegram_payment_charge_id: body.telegramPaymentChargeId
+    });
+  } catch {
+    return json({ error: "Telegram refund failed; payment status was not changed" }, 502);
+  }
+  await handleRefundedPaymentUpdate({ message: { refunded_payment: { telegram_payment_charge_id: body.telegramPaymentChargeId } } }, env);
+  return json({ refunded: true });
+}
+
 async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
   const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET;
   if (!webhookSecret || webhookSecret.length < 32) {
@@ -452,6 +646,12 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   if (!Number.isSafeInteger(update.update_id) || (update.update_id as number) < 0) {
     return json({ error: "Invalid Telegram update ID" }, 400);
   }
+
+  const updateRecord = update as unknown as Record<string, unknown>;
+  if (updateRecord.pre_checkout_query) return handlePreCheckoutUpdate(updateRecord, env);
+  const serviceMessage = update.message as Record<string, unknown> | undefined;
+  if (serviceMessage?.successful_payment) return handleSuccessfulPaymentUpdate(updateRecord, env);
+  if (serviceMessage?.refunded_payment) return handleRefundedPaymentUpdate(updateRecord, env);
 
   const message = update.message;
   const sender = message?.from as { id?: unknown; is_bot?: unknown; first_name?: unknown; username?: unknown } | undefined;
@@ -741,7 +941,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
   }>();
   if (!account) return json({ error: "User not found" }, 404);
 
-  const [characters, groups, blocks, wallet, acquisitions] = await Promise.all([
+  const [characters, groups, blocks, wallet, acquisitions, plusSubscription, paymentHistory] = await Promise.all([
     env.DB.prepare(
       "SELECT id, character_id, stage, is_active, created_at FROM account_characters WHERE user_id = ? ORDER BY created_at, id"
     ).bind(account.id).all<{
@@ -780,7 +980,13 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       source: string;
       source_reference: string | null;
       acquired_at: string;
-    }>()
+    }>(),
+    env.DB.prepare(
+      "SELECT status, starts_at, expires_at FROM account_plus_subscriptions WHERE user_id = ? AND status = 'active' AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP ORDER BY expires_at DESC LIMIT 1"
+    ).bind(account.id).first<{ status: string; starts_at: string; expires_at: string }>(),
+    env.DB.prepare(
+      "SELECT amount, currency, status, created_at, refunded_at FROM telegram_star_payments WHERE user_id = ? ORDER BY created_at DESC LIMIT 10"
+    ).bind(account.id).all<{ amount: number; currency: string; status: string; created_at: string; refunded_at: string | null }>()
   ]);
 
   return json({
@@ -823,7 +1029,22 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       username: block.username,
       createdAt: block.created_at
     })),
-    wallet: wallet ? { balance: wallet.balance } : null
+    wallet: wallet ? { balance: wallet.balance } : null,
+    plus: {
+      active: Boolean(plusSubscription),
+      startsAt: plusSubscription?.starts_at ?? null,
+      expiresAt: plusSubscription?.expires_at ?? null,
+      priceStars: PLUS_PRICE_STARS,
+      periodDays: 30,
+      autoRenew: false
+    },
+    plusPayments: paymentHistory.results.map((payment) => ({
+      amount: payment.amount,
+      currency: payment.currency,
+      status: payment.status,
+      createdAt: payment.created_at,
+      refundedAt: payment.refunded_at
+    }))
   });
 }
 
@@ -1501,7 +1722,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/account/timezone" || url.pathname === "/api/groups/timezone" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/choose-starter" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/account/timezone" || url.pathname === "/api/groups/timezone" || url.pathname === "/api/plus/invoice" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/choose-starter" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -1520,6 +1741,7 @@ export default {
         if (request.method === "POST" && url.pathname === "/api/admin/achievement") return handleAdminAchievement(request, env, session.telegramId);
         if (request.method === "POST" && url.pathname === "/api/admin/users/ban") return handleAdminBan(request, env, session.telegramId);
         if (request.method === "GET" && url.pathname === "/api/admin/audit") return handleAdminAudit(env);
+        if (request.method === "POST" && url.pathname === "/api/admin/plus/refund") return handleAdminRefundStarPayment(request, env);
         if (request.method === "GET" && url.pathname === "/api/admin/config") {
           const [evolution, quests, achievements] = await Promise.all([
             env.DB.prepare("SELECT species, stage, min_level FROM evolution_stages ORDER BY species, min_level").all(),
@@ -1537,6 +1759,7 @@ export default {
       if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/account/timezone") return handleUpdateAccountTimezone(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/groups/timezone") return handleUpdateGroupTimezone(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/plus/invoice") return handleCreatePlusInvoice(env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/choose-starter") return handleChooseStarterCharacter(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/characters/active") return handleSelectActiveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
