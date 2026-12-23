@@ -33,7 +33,7 @@
 - Общий Plus-счётчик группы сбрасывается в 00:00 часового пояса, заданного для этой Telegram-группы.
 - Часовой пояс группы задаётся при настройке группы и должен быть подтверждён администратором/создателем Telegram-группы. Изменение timezone не должно пересчитывать уже записанные события; новые события используют новую локальную дату.
 - Если timezone пользователя отсутствует, персональный счётчик использует UTC до получения валидной IANA timezone. Если timezone Plus-группы не задан, общий Plus-счётчик не должен молча переключаться на UTC/МСК — требуется завершить настройку группы.
-- Серверный helper `getMessageUsageScope` реализует выбор области счётчика: Free → accountId + account timezone + 5 000; Plus → primaryGroupId + group timezone + 7 500.
+- Серверный helper `getMessageUsageScope` используется непосредственно в webhook и реализует выбор области счётчика: Free → accountId + account timezone + 5 000; Plus → primaryGroupId + group timezone + 7 500.
 - Статус Plus проверяется только по account_plus_subscriptions в D1: provider telegram_stars, status active, starts_at <= now, expires_at > now. Истёкшая/отозванная/неизвестная подписка не активирует Plus; в этом случае используется персональный Free-счётчик.
 - Ветка содержит серверную entitlement-модель и уникальные telegram_payment_charge_id/idempotency_key, но таблица не получает активные записи автоматически: реальный Telegram Stars invoice/checkout/payment flow не реализован и не подключён. До его запуска все пользователи остаются Free.
 
