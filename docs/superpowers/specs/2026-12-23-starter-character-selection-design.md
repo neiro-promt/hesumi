@@ -47,7 +47,7 @@ Each character keeps the already-approved five-stage progression: Яйцо → �
 
 ## Data and API
 
-- Add an additive migration for `account_character_acquisitions`. Each record identifies the owning account, character instance, character ID, source, optional source reference, idempotency key and acquisition timestamp.
+- Add an additive migration for `account_character_acquisitions`. Each record identifies the owning account, character instance, character ID, source, optional source reference, idempotency key and acquisition timestamp. The account is foreign-keyed; the character-instance ID is retained as a provenance reference without a cascading foreign key so future inventory lifecycle changes cannot erase the acquisition history.
 - Add a unique partial index allowing at most one `starter_selection` record per account. Keep the source column extensible; do not activate any future source.
 - Add authenticated `POST /api/characters/choose-starter` with `{ characterId }`. The server validates the ID against the approved eight-character catalogue.
 - If the account already has a starter record for the same character, return it as already selected. If it has a different starter or any pre-existing owned character without starter provenance, return conflict; never replace or reinterpret existing ownership.
