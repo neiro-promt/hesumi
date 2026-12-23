@@ -236,9 +236,12 @@ describe("POST /api/telegram/webhook", () => {
     expiredPlus?: boolean;
     groupTimeZone?: string | null;
     processedUpdateExists?: boolean;
+    initialCount?: number;
   }) {
     const calls: Array<{ query: string; values: unknown[] }> = [];
-    let batchNumber = 0;
+    const processedIds = new Set<number>();
+    const messageKeys = new Set<string>();
+    let usageCount = options?.initialCount ?? 0;
     return {
       calls,
       db: {
@@ -259,7 +262,7 @@ describe("POST /api/telegram/webhook", () => {
                 return options?.groupTimeZone ? { time_zone: options.groupTimeZone } as T : null;
               }
               if (query.includes("SELECT 1 AS processed FROM telegram_processed_updates")) {
-                return options?.processedUpdateExists ? { processed: 1 } as T : null;
+                return (options?.processedUpdateExists || processedIds.has(987654321)) ? { processed: 1 } as T : null;
               }
               return null;
             },
@@ -277,17 +280,31 @@ describe("POST /api/telegram/webhook", () => {
           return statement;
         },
         async batch(statements: unknown[]) {
-          calls.push(...(statements as typeof calls));
-          batchNumber += 1;
-          if (batchNumber === 1) {
+          const batch = statements as Array<{ query: string; values: unknown[] }>;
+          calls.push(...batch);
+          if (batch.length === 3) {
             return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }, { meta: { changes: 1 } }];
           }
+          const updateId = Number(batch[0].values[0]);
+          const chatId = String(batch[1].values[1]);
+          const messageId = Number(batch[1].values[2]);
+          const updateInserted = options?.firstInsertChanges
+            ?? (processedIds.has(updateId) ? 0 : 1);
+          if (updateInserted === 1) processedIds.add(updateId);
+          const messageKey = chatId + ":" + messageId;
+          const eventInserted = updateInserted === 1
+            ? (options?.messageInsertChanges ?? (messageKeys.has(messageKey) ? 0 : 1))
+            : 0;
+          if (eventInserted === 1) messageKeys.add(messageKey);
+          const limit = batch[2].query.includes("7500") ? 7500 : 5000;
+          const counterChanged = eventInserted === 1 && usageCount < limit ? 1 : 0;
+          if (counterChanged === 1) usageCount += 1;
           return [
-            { meta: { changes: options?.firstInsertChanges ?? 1 } },
-            { meta: { changes: options?.messageInsertChanges ?? 1 } },
-            { meta: { changes: options?.messageInsertChanges ?? 1 } },
-            { meta: { changes: options?.messageInsertChanges ?? 1 } },
-            { meta: { changes: options?.messageInsertChanges ?? 1 } }
+            { meta: { changes: updateInserted } },
+            { meta: { changes: eventInserted } },
+            { meta: { changes: counterChanged } },
+            { meta: { changes: counterChanged } },
+            { meta: { changes: counterChanged } }
           ];
         }
       }
@@ -329,6 +346,34 @@ describe("POST /api/telegram/webhook", () => {
     expect(fake.calls[4].query).toContain("telegram_counted_messages");
     expect(fake.calls[5].query).toContain("account_message_usage_state");
     expect(JSON.stringify(fake.calls)).not.toContain("this message body must not be persisted");
+  });
+
+  it("does not exceed the Free cap when two webhook updates race at 4,999", async () => {
+    const fake = makeWebhookDb({ initialCount: 4999 });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const makeRequest = (updateId: number, messageId: number) => worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: updateId, message: { ...update.message, message_id: messageId } })
+    }), env);
+    const responses = await Promise.all([makeRequest(987654340, 43), makeRequest(987654341, 44)]);
+    const bodies = await Promise.all(responses.map((response) => response.json() as Promise<{ counted: boolean; limit: number }>));
+    expect(bodies.filter((body) => body.counted)).toHaveLength(1);
+    expect(bodies.every((body) => body.limit === 5000)).toBe(true);
+  });
+
+  it("does not exceed the shared Plus group cap when two members race at 7,499", async () => {
+    const fake = makeWebhookDb({ plus: true, groupTimeZone: "Europe/Amsterdam", initialCount: 7499 });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const makeRequest = (updateId: number, messageId: number) => worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: updateId, message: { ...update.message, message_id: messageId } })
+    }), env);
+    const responses = await Promise.all([makeRequest(987654342, 45), makeRequest(987654343, 46)]);
+    const bodies = await Promise.all(responses.map((response) => response.json() as Promise<{ counted: boolean; limit: number; scope: string }>));
+    expect(bodies.filter((body) => body.counted)).toHaveLength(1);
+    expect(bodies.every((body) => body.scope === "group" && body.limit === 7500)).toBe(true);
   });
 
   it("reports duplicate update IDs without counting message content", async () => {
