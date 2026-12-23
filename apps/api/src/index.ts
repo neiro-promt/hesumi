@@ -1,6 +1,9 @@
 import { evaluateEvolution } from "./domain/evolution";
 import { getCharacter } from "./domain/characters";
 import type { CharacterStage } from "./domain/characters";
+import { isCountableTelegramMessage, type TelegramUpdateLike } from "./domain/countable-message";
+import { getNextLocalMidnight, getUsageDate } from "./domain/message-limits";
+import { hasActiveGroupPlusSubscription } from "./domain/plus-entitlement";
 
 interface Env {
   DB: D1Database;
@@ -440,53 +443,42 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   const rawBody = await request.text();
   if (rawBody.length > 262144) return json({ error: "Update payload is too large" }, 413);
 
-  let update: {
-    update_id?: unknown;
-    message?: {
-      from?: { id?: unknown; is_bot?: unknown; first_name?: unknown; username?: unknown };
-      chat?: { id?: unknown; type?: unknown; title?: unknown };
-    };
-  };
+  let update: TelegramUpdateLike;
   try {
-    update = JSON.parse(rawBody) as typeof update;
+    update = JSON.parse(rawBody) as TelegramUpdateLike;
   } catch {
     return json({ error: "Invalid JSON" }, 400);
   }
-
   if (!Number.isSafeInteger(update.update_id) || (update.update_id as number) < 0) {
     return json({ error: "Invalid Telegram update ID" }, 400);
   }
 
   const message = update.message;
-  const sender = message?.from;
-  const chat = message?.chat;
-  if (
-    !sender ||
-    sender.is_bot === true ||
-    !Number.isSafeInteger(sender.id) ||
-    !chat ||
-    !Number.isSafeInteger(chat.id) ||
-    (chat.type !== "group" && chat.type !== "supergroup")
-  ) {
+  const sender = message?.from as { id?: unknown; is_bot?: unknown; first_name?: unknown; username?: unknown } | undefined;
+  const chat = message?.chat as { id?: unknown; type?: unknown; title?: unknown } | undefined;
+  if (!sender || sender.is_bot === true || !Number.isSafeInteger(sender.id)
+    || !chat || !Number.isSafeInteger(chat.id)
+    || (chat.type !== "group" && chat.type !== "supergroup")) {
     return json({ ok: true, ignored: true });
   }
 
   const telegramId = String(sender.id);
   const chatId = String(chat.id);
+  const messageId = message?.message_id;
+  if (!Number.isSafeInteger(messageId) || (messageId as number) < 1) {
+    return json({ ok: true, ignored: true, reason: "message_id_missing" });
+  }
   const firstName = typeof sender.first_name === "string" && sender.first_name.trim()
-    ? sender.first_name.trim().slice(0, 64)
-    : "Telegram user";
+    ? sender.first_name.trim().slice(0, 64) : "Telegram user";
   const username = typeof sender.username === "string" && sender.username.trim()
-    ? sender.username.trim().slice(0, 32)
-    : null;
+    ? sender.username.trim().slice(0, 32) : null;
   const chatTitle = typeof chat.title === "string" && chat.title.trim()
-    ? chat.title.trim().slice(0, 255)
-    : null;
+    ? chat.title.trim().slice(0, 255) : null;
 
-  const results = await env.DB.batch([
-    env.DB.prepare(
-      "INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)"
-    ).bind(update.update_id as number),
+  // Register observed human group members and reserve the update ID atomically.
+  const registration = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)")
+      .bind(update.update_id as number),
     env.DB.prepare(
       "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
     ).bind(telegramId, firstName, username),
@@ -497,12 +489,170 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
       "INSERT INTO telegram_group_memberships (user_id, chat_id, chat_title, chat_type) SELECT id, ?, ?, ? FROM users WHERE telegram_id = ? ON CONFLICT(user_id, chat_id) DO UPDATE SET chat_title = excluded.chat_title, chat_type = excluded.chat_type, last_seen_at = CURRENT_TIMESTAMP"
     ).bind(chatId, chatTitle, chat.type, telegramId)
   ]);
+  if (((registration[0] as D1Change)?.meta?.changes ?? 0) === 0) {
+    return json({ ok: true, duplicate: true, registered: true, counted: false });
+  }
+  if (!isCountableTelegramMessage(update)) {
+    return json({ ok: true, duplicate: false, registered: true, counted: false, reason: "message_type_excluded" });
+  }
 
+  const account = await env.DB.prepare(
+    "SELECT u.id, p.primary_group_id, p.time_zone FROM users u JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
+  ).bind(telegramId).first<{ id: number; primary_group_id: string | null; time_zone: string }>();
+  if (!account || account.primary_group_id !== chatId) {
+    return json({ ok: true, duplicate: false, registered: true, counted: false, reason: "not_primary_group" });
+  }
+
+  const nowMs = Date.now();
+  const groupSubscriptions = await env.DB.prepare(
+    "SELECT s.provider, s.status, s.starts_at AS startsAt, s.expires_at AS expiresAt FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active' AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP"
+  ).bind(chatId).all<{ provider: string; status: string; startsAt: string; expiresAt: string }>();
+  const groupHasPlus = hasActiveGroupPlusSubscription(groupSubscriptions.results, nowMs);
+
+  let scope: "account" | "group";
+  let usageDate: string;
+  let timeZone: string;
+  let resetAt: number;
+  if (groupHasPlus) {
+    const groupSettings = await env.DB.prepare(
+      "SELECT time_zone FROM telegram_group_settings WHERE chat_id = ?"
+    ).bind(chatId).first<{ time_zone: string }>();
+    if (!groupSettings) {
+      return json({ ok: true, registered: true, counted: false, reason: "plus_group_timezone_not_configured" });
+    }
+    scope = "group";
+    timeZone = groupSettings.time_zone;
+  } else {
+    scope = "account";
+    timeZone = account.time_zone || "UTC";
+  }
+
+  try {
+    usageDate = getUsageDate(nowMs, timeZone);
+    resetAt = getNextLocalMidnight(nowMs, timeZone);
+  } catch {
+    return json({ error: "A valid IANA timezone is required before message counting" }, 503);
+  }
+
+  const eventKey = [update.update_id, chatId, messageId, account.id, scope, usageDate];
+  const dedupeStatement = env.DB.prepare(
+    "INSERT OR IGNORE INTO telegram_counted_messages (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted) VALUES (?, ?, ?, ?, ?, ?, 0)"
+  ).bind(...eventKey);
+
+  const countStatement = scope === "group"
+    ? env.DB.prepare(
+      `INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms)
+       SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+       ON CONFLICT(chat_id) DO UPDATE SET
+         usage_date = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE telegram_group_message_usage_state.usage_date END,
+         counted_messages = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 1 ELSE telegram_group_message_usage_state.counted_messages + 1 END,
+         reset_at_ms = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE telegram_group_message_usage_state.reset_at_ms END,
+         time_zone = excluded.time_zone,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 0 ELSE telegram_group_message_usage_state.counted_messages END < 7500`
+    ).bind(chatId, timeZone, usageDate, resetAt, nowMs, nowMs, nowMs, nowMs)
+    : env.DB.prepare(
+      `INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
+       SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+       ON CONFLICT(user_id) DO UPDATE SET
+         usage_date = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE account_message_usage_state.usage_date END,
+         counted_messages = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 1 ELSE account_message_usage_state.counted_messages + 1 END,
+         reset_at_ms = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE account_message_usage_state.reset_at_ms END,
+         time_zone = excluded.time_zone,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 0 ELSE account_message_usage_state.counted_messages END < 5000`
+    ).bind(account.id, timeZone, usageDate, resetAt, nowMs, nowMs, nowMs, nowMs);
+
+  const countResults = await env.DB.batch([
+    dedupeStatement,
+    countStatement,
+    env.DB.prepare("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1")
+      .bind(update.update_id as number),
+    env.DB.prepare(
+      "UPDATE account_profiles SET total_counted_messages = total_counted_messages + 1, pending_messages = pending_messages + 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND changes() = 1"
+    ).bind(account.id)
+  ]);
+  const eventInserted = (countResults[0] as D1Change)?.meta?.changes ?? 0;
+  const counterChanged = (countResults[1] as D1Change)?.meta?.changes ?? 0;
   return json({
     ok: true,
-    duplicate: ((results[0] as D1Change)?.meta?.changes ?? 0) === 0,
-    registered: true
+    duplicate: false,
+    registered: true,
+    counted: eventInserted === 1 && counterChanged === 1,
+    scope,
+    limit: scope === "group" ? 7500 : 5000
   });
+}
+
+async function handleUpdateAccountTimezone(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { timeZone?: unknown };
+  try { body = await request.json() as { timeZone?: unknown }; }
+  catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.timeZone !== "string" || body.timeZone.length > 64) return json({ error: "Invalid IANA timezone" }, 400);
+
+  const now = Date.now();
+  let resetAt: number;
+  try { resetAt = getNextLocalMidnight(now, body.timeZone); }
+  catch { return json({ error: "Invalid IANA timezone" }, 400); }
+
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?")
+    .bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  await env.DB.batch([
+    env.DB.prepare("UPDATE account_profiles SET time_zone = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?")
+      .bind(body.timeZone, user.id),
+    env.DB.prepare(
+      "UPDATE account_message_usage_state SET time_zone = ?, reset_at_ms = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
+    ).bind(body.timeZone, resetAt, user.id)
+  ]);
+  return json({ updated: true, timeZone: body.timeZone, resetAt });
+}
+
+async function handleUpdateGroupTimezone(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { chatId?: unknown; timeZone?: unknown };
+  try { body = await request.json() as { chatId?: unknown; timeZone?: unknown }; }
+  catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.chatId !== "string" || !/^-?\\d{1,20}$/.test(body.chatId)
+    || typeof body.timeZone !== "string" || body.timeZone.length > 64) {
+    return json({ error: "Invalid group ID or IANA timezone" }, 400);
+  }
+
+  const now = Date.now();
+  let resetAt: number;
+  try { resetAt = getNextLocalMidnight(now, body.timeZone); }
+  catch { return json({ error: "Invalid IANA timezone" }, 400); }
+
+  if (!env.BOT_TOKEN) return json({ error: "Telegram Bot API is not configured" }, 503);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?")
+    .bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const membership = await env.DB.prepare(
+    "SELECT 1 AS member FROM telegram_group_memberships WHERE user_id = ? AND chat_id = ?"
+  ).bind(user.id, body.chatId).first<{ member: number }>();
+  if (!membership) return json({ error: "This group has not been observed for your account" }, 404);
+
+  let telegramResult: { ok?: boolean; result?: { status?: string } };
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getChatMember?chat_id=${encodeURIComponent(body.chatId)}&user_id=${encodeURIComponent(session.telegramId)}`);
+    telegramResult = await response.json() as typeof telegramResult;
+  } catch {
+    return json({ error: "Could not verify Telegram group administrator status" }, 503);
+  }
+  if (!telegramResult.ok) return json({ error: "Telegram could not verify administrator status; ensure the bot is an administrator in this group" }, 503);
+  if (telegramResult.result?.status !== "creator" && telegramResult.result?.status !== "administrator") {
+    return json({ error: "Only a Telegram group administrator can change this timezone" }, 403);
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO telegram_group_settings (chat_id, time_zone, time_zone_set_by_user_id, confirmed_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT(chat_id) DO UPDATE SET time_zone = excluded.time_zone, time_zone_set_by_user_id = excluded.time_zone_set_by_user_id, confirmed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP"
+    ).bind(body.chatId, body.timeZone, user.id),
+    env.DB.prepare(
+      "UPDATE telegram_group_message_usage_state SET time_zone = ?, reset_at_ms = ?, updated_at = CURRENT_TIMESTAMP WHERE chat_id = ?"
+    ).bind(body.timeZone, resetAt, body.chatId)
+  ]);
+  return json({ updated: true, chatId: body.chatId, timeZone: body.timeZone, confirmedByTelegramAdmin: true, resetAt });
 }
 
 async function handleSelectPrimaryGroup(request: Request, env: Env, session: Session): Promise<Response> {
