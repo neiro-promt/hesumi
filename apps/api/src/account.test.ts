@@ -1069,6 +1069,10 @@ describe("POST /api/characters/choose-starter", () => {
                 acquired_at: row.acquired_at
               } as T : null;
             }
+            if (query.includes("FROM account_characters WHERE id = ? AND user_id = ?")) {
+              const row = characters.find((item) => item.id === this.values[0] && item.user_id === this.values[1]);
+              return row ? { id: row.id, character_id: row.character_id, stage: row.stage, is_active: row.is_active } as T : null;
+            }
             if (query.includes("FROM account_characters WHERE user_id")) {
               const userId = Number(this.values[0]);
               const row = characters.find((item) => item.user_id === userId);
