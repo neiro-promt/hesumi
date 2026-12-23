@@ -96,7 +96,7 @@
 - **TDD RED:** a database-write failure regression test demonstrated that a failed D1 batch was incorrectly returned as `409 Conflict`.
 - **TDD GREEN:** the handler now returns `500` when the atomic write fails without an existing winner, while preserving `200`/`409` for same/different concurrent selections.
 - Latest confirmed code CI: [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073) — 92/92 tests passed across 6 test files, all 14 D1 migrations/config checks passed, TypeScript and production build passed, npm audit reported 0 vulnerabilities.
-- The final sprite and Vitest configuration commits were included in CI run [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073); this is the latest full verification run.
+- The final sprite and Vitest configuration commits passed CI in [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073). The latest verification after all documentation follow-ups is [51374592045](https://github.com/neiro-promt/hesumi/actions/runs/51374592045), also green with 92/92 tests.
 
 ## Execution notes
 
