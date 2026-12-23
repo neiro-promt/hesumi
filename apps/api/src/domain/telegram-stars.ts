@@ -2,7 +2,6 @@ export const PLUS_PRICE_STARS = 200;
 export const PLUS_CURRENCY = "XTR";
 export const PLUS_PERIOD_SECONDS = 30 * 24 * 60 * 60;
 export const PLUS_PERIOD_DAYS = 30;
-export const PLUS_ORDER_TTL_SECONDS = 15 * 60;
 
 export interface TelegramStarsOrderCheck {
   telegramId: string;
