@@ -13,6 +13,8 @@ type Account = {
   primaryGroupId: string | null;
   totalCountedMessages: number;
   pendingMessages: number;
+  timeZone: string;
+  timeZoneConfigured: boolean;
 };
 type Character = {
   id: string;
@@ -26,6 +28,7 @@ type Group = {
   title: string | null;
   type: "group" | "supergroup";
   lastSeenAt: string;
+  timeZone: string | null;
   isPrimary: boolean;
 };
 type BlockedAccount = {
@@ -174,12 +177,33 @@ export default function AccountApp() {
   const [adminData, setAdminData] = useState<AdminData | null>(null);
   const [banReason, setBanReason] = useState("");
   const [greetingCharacterId, setGreetingCharacterId] = useState<CharacterSpriteId | null>(null);
+  const [accountTimezoneDraft, setAccountTimezoneDraft] = useState("UTC");
+  const [groupTimezoneDraft, setGroupTimezoneDraft] = useState("Europe/Amsterdam");
 
   const loadAccount = useCallback(async (sessionToken: string) => {
     const data = await fetchAccount(sessionToken);
     setAccountData(data);
+    setAccountTimezoneDraft(data.account.timeZone || "UTC");
+    const primaryGroup = data.groups.find((group) => group.isPrimary);
+    setGroupTimezoneDraft(primaryGroup?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
     return data;
   }, []);
+
+  const ensureDeviceTimezone = useCallback(async (sessionToken: string) => {
+    try {
+      const current = await fetchAccount(sessionToken);
+      if (current.account.timeZoneConfigured) return;
+      const detected = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const response = await fetch(`${apiBase}/api/account/timezone`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ timeZone: detected })
+      });
+      if (response.ok) await loadAccount(sessionToken);
+    } catch {
+      // UTC remains the safe server default until the user configures a timezone.
+    }
+  }, [loadAccount]);
 
   const loadAdmin = useCallback(async (sessionToken: string) => {
     try {
@@ -223,6 +247,7 @@ export default function AccountApp() {
         // The current in-memory session remains usable.
       }
       await loadAccount(data.token);
+      await ensureDeviceTimezone(data.token);
       await loadAdmin(data.token);
       setMessage(`Рады видеть тебя, ${data.user.firstName}!`);
     } catch (error) {
@@ -230,7 +255,7 @@ export default function AccountApp() {
     } finally {
       setBusy(false);
     }
-  }, [loadAccount, loadAdmin]);
+  }, [ensureDeviceTimezone, loadAccount, loadAdmin]);
 
   useEffect(() => {
     let mounted = true;
@@ -260,6 +285,7 @@ export default function AccountApp() {
         try {
           setToken(savedToken);
           await loadAccount(savedToken);
+          await ensureDeviceTimezone(savedToken);
           await loadAdmin(savedToken);
           if (mounted) setMessage(savedName ? `С возвращением, ${savedName}!` : "С возвращением в HESUMI!");
           return;
@@ -281,7 +307,7 @@ export default function AccountApp() {
 
     void bootstrap();
     return () => { mounted = false; };
-  }, [authenticate, loadAccount, loadAdmin]);
+  }, [authenticate, ensureDeviceTimezone, loadAccount, loadAdmin]);
 
   const choosePrimaryGroup = async (chatId: string) => {
     if (!token || !chatId) return;
@@ -304,6 +330,42 @@ export default function AccountApp() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveAccountTimezone = async () => {
+    if (!token || !accountTimezoneDraft.trim()) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/account/timezone`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ timeZone: accountTimezoneDraft.trim() })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось сохранить часовой пояс.");
+      await loadAccount(token);
+      setMessage(`Часовой пояс аккаунта сохранён: ${accountTimezoneDraft.trim()}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось сохранить часовой пояс.");
+    } finally { setBusy(false); }
+  };
+
+  const saveGroupTimezone = async () => {
+    if (!token || !account?.primaryGroupId || !groupTimezoneDraft.trim()) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/groups/timezone`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ chatId: account.primaryGroupId, timeZone: groupTimezoneDraft.trim() })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось сохранить часовой пояс группы.");
+      await loadAccount(token);
+      setMessage(`Часовой пояс группы подтверждён: ${groupTimezoneDraft.trim()}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось сохранить часовой пояс группы.");
+    } finally { setBusy(false); }
   };
 
   const activateCharacter = async (characterInstanceId: string) => {
@@ -508,7 +570,21 @@ export default function AccountApp() {
                     </option>
                   ))}
                 </select>
-                <p className="helper-text">Сейчас бот только обнаруживает группы. Подсчёт сообщений и начисление прогресса ещё не включены.</p>
+                <div className="timezone-settings">
+                  <label className="field-label" htmlFor="account-timezone">Твой часовой пояс (IANA)</label>
+                  <input id="account-timezone" value={accountTimezoneDraft} onChange={(event) => setAccountTimezoneDraft(event.target.value)} placeholder="Europe/Amsterdam" disabled={busy} />
+                  <button className="secondary-button" onClick={() => void saveAccountTimezone()} disabled={busy}>СОХРАНИТЬ МОЙ ЧАСОВОЙ ПОЯС</button>
+                  <small>Free-лимит 5 000 сообщений сбрасывается в полночь твоего часового пояса. Сейчас: {account.timeZone}.</small>
+                </div>
+                {account.primaryGroupId && (
+                  <div className="timezone-settings">
+                    <label className="field-label" htmlFor="group-timezone">Часовой пояс основной группы</label>
+                    <input id="group-timezone" value={groupTimezoneDraft} onChange={(event) => setGroupTimezoneDraft(event.target.value)} placeholder="Europe/Amsterdam" disabled={busy} />
+                    <button className="secondary-button" onClick={() => void saveGroupTimezone()} disabled={busy}>ПОДТВЕРДИТЬ ЧАСОВОЙ ПОЯС ГРУППЫ</button>
+                    <small>Сохранение доступно только администратору группы. Текущий: {accountData.groups.find((group) => group.isPrimary)?.timeZone ?? "не задан"}.</small>
+                  </div>
+                )}
+                <p className="helper-text">Free: 5 000 на аккаунт. Plus: 7 500 на основную группу при действующей серверной подписке. Подсчёт включается только для сообщений, реально полученных ботом.</p>
               </>
             ) : (
               <div className="empty-state">
