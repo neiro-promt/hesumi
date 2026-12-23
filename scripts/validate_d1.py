@@ -13,10 +13,77 @@ def check(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def validate_account_owned_schema(db: sqlite3.Connection) -> None:
+    db.execute(
+        "INSERT INTO account_profiles (user_id, primary_group_id, total_counted_messages, pending_messages) VALUES (1, '-1001234567890', 120, 35)"
+    )
+    db.execute(
+        "INSERT INTO account_profiles (user_id) VALUES (2)"
+    )
+    check(
+        db.execute("SELECT primary_group_id, total_counted_messages, pending_messages FROM account_profiles WHERE user_id = 1").fetchone()
+        == ("-1001234567890", 120, 35),
+        "Account progress and primary group must be owned by the Telegram account",
+    )
+
+    db.executemany(
+        "INSERT INTO account_characters (id, user_id, character_id, stage, is_active) VALUES (?, ?, ?, ?, ?)",
+        [
+            ("char-1", 1, "kitten", "egg", 1),
+            ("char-2", 1, "dragon", "baby", 0),
+            ("char-3", 2, "dog", "egg", 1),
+        ],
+    )
+    check(
+        db.execute("SELECT COUNT(*) FROM account_characters WHERE user_id = 1").fetchone()[0] == 2,
+        "An account must be able to keep multiple characters in its collection",
+    )
+    check(
+        db.execute("SELECT COUNT(*) FROM account_characters WHERE user_id = 1 AND is_active = 1").fetchone()[0] == 1,
+        "An account may have exactly one active character when one is selected",
+    )
+    try:
+        db.execute(
+            "INSERT INTO account_characters (id, user_id, character_id, is_active) VALUES ('char-4', 1, 'panda', 1)"
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("The schema must prevent two active characters for one account")
+
+    db.execute("INSERT INTO account_coin_wallets (user_id, balance) VALUES (1, 25)")
+    db.execute(
+        "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) VALUES ('coin-1', 1, 25, 'test_credit', 'test-credit-1')"
+    )
+    try:
+        db.execute("UPDATE account_coin_wallets SET balance = -1 WHERE user_id = 1")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Account Coins balance must never become negative")
+
+    db.execute(
+        "INSERT INTO account_daily_message_usage (user_id, usage_date, counted_messages) VALUES (1, '2026-12-23', 5000)"
+    )
+    check(
+        db.execute("SELECT counted_messages FROM account_daily_message_usage WHERE user_id = 1 AND usage_date = '2026-12-23'").fetchone()[0] == 5000,
+        "Daily message usage must be scoped to an account and a usage date",
+    )
+    db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
+    try:
+        db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram update IDs must be unique for idempotent processing")
+
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Account-owned schema must preserve foreign-key integrity")
+
+
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 10, f"Expected 10 migrations, found {len(migrations)}")
+    check(len(migrations) == 11, f"Expected 11 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -278,6 +345,7 @@ def main() -> None:
     apply_migrations(db)
 
     db.execute("INSERT INTO users (id, telegram_id, first_name) VALUES (1, '1001', 'Owner'), (2, '1002', 'Partner'), (3, '1003', 'Other')")
+    validate_account_owned_schema(db)
     pair_id = str(uuid.uuid4())
     create_pair(db, pair_id, 1, str(uuid.uuid4()), "invite-hash")
     db.execute("UPDATE pets SET xp = 97, hunger = 50, happiness = 80, energy = 20, last_needs_update_at = datetime('now', '-3 hours') WHERE pair_id = ?", (pair_id,))
