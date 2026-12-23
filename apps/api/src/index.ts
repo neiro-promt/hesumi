@@ -100,11 +100,67 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
     return json({ error: "Telegram authentication failed" }, 401);
   }
 
-  await env.DB.prepare(
-    "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
-  ).bind(identity.telegramId, identity.firstName, identity.username).run();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
+    ).bind(identity.telegramId, identity.firstName, identity.username),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO account_profiles (user_id) SELECT id FROM users WHERE telegram_id = ?"
+    ).bind(identity.telegramId)
+  ]);
   const token = await issueSession(identity.telegramId, env.SESSION_SECRET);
   return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
+}
+
+async function handleAccountOverview(env: Env, session: Session): Promise<Response> {
+  const account = await env.DB.prepare(
+    "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
+  ).bind(session.telegramId).first<{
+    id: number;
+    telegram_id: string;
+    first_name: string;
+    username: string | null;
+    created_at: string;
+    primary_group_id: string | null;
+    total_counted_messages: number | null;
+    pending_messages: number | null;
+  }>();
+  if (!account) return json({ error: "User not found" }, 404);
+
+  const [characters, wallet] = await Promise.all([
+    env.DB.prepare(
+      "SELECT id, character_id, stage, is_active, created_at FROM account_characters WHERE user_id = ? ORDER BY created_at, id"
+    ).bind(account.id).all<{
+      id: string;
+      character_id: string;
+      stage: string;
+      is_active: number;
+      created_at: string;
+    }>(),
+    env.DB.prepare(
+      "SELECT balance FROM account_coin_wallets WHERE user_id = ?"
+    ).bind(account.id).first<{ balance: number }>()
+  ]);
+
+  return json({
+    account: {
+      telegramId: account.telegram_id,
+      firstName: account.first_name,
+      username: account.username,
+      createdAt: account.created_at,
+      primaryGroupId: account.primary_group_id,
+      totalCountedMessages: account.total_counted_messages ?? 0,
+      pendingMessages: account.pending_messages ?? 0
+    },
+    characters: characters.results.map((character) => ({
+      id: character.id,
+      characterId: character.character_id,
+      stage: character.stage,
+      isActive: character.is_active === 1,
+      createdAt: character.created_at
+    })),
+    wallet: wallet ? { balance: wallet.balance } : null
+  });
 }
 
 async function handleCreatePair(env: Env, session: Session): Promise<Response> {
@@ -767,7 +823,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -795,6 +851,7 @@ export default {
         }
         return json({ error: "Not found" }, 404);
       }
+      if (request.method === "GET" && url.pathname === "/api/account") return handleAccountOverview(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
