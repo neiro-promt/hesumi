@@ -148,6 +148,8 @@ Migrations `0011`–`0015` are additive. No legacy tables or rows are deleted or
 | POST | `/api/auth/telegram` | Verify Telegram initData, create the account profile if needed and issue a session |
 | GET | `/api/account` | Read the authenticated account, known groups, character collection and wallet state |
 | PUT | `/api/account/primary-group` | Select a group already observed for the authenticated account |
+| PUT | `/api/account/timezone` | Save the account's IANA timezone; preserves the current usage count |
+| PUT | `/api/groups/timezone` | Save a group's IANA timezone after Telegram confirms the requester is an administrator |
 | PUT | `/api/characters/active` | Activate a character already owned by the account |
 | POST | `/api/characters/choose-starter` | Grant one free active Egg-stage starter character exactly once |
 | POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
@@ -157,9 +159,9 @@ Migrations `0011`–`0015` are additive. No legacy tables or rows are deleted or
 | GET | `/api/admin/overview` | Admin-only operational metrics for legacy and account-owned data |
 | GET | `/api/admin/accounts` | Admin-only account list with moderation state |
 | POST | `/api/admin/users/ban` | Admin-only audited ban/unban action |
-| POST | `/api/telegram/webhook` | Validate Telegram webhook secret and register group membership |
+| POST | `/api/telegram/webhook` | Validate Telegram webhook secret, register group membership and count eligible messages atomically |
 
-The webhook currently accepts group/supergroup `message` updates only. It registers the sender and group, stores Telegram update IDs for deduplication, and does not persist message text or media. A daily Cron Trigger removes update IDs older than two days. The webhook does not count messages or award progress yet.
+The webhook accepts group/supergroup `message` updates, registers real senders, and counts only messages in the sender's selected primary group. It stores no message text, captions, file IDs or media metadata. It deduplicates both update IDs and chat/message IDs. Free uses a 5,000/day account counter; an active server-side Plus entitlement in the group switches all messages in that primary group to one shared 7,500/day counter. Counted messages update total/pending message progress only; no XP/Coins formula is applied.
 
 Blocking is stored per account. When matchmaking and invitation flows are implemented, either-direction blocks must exclude both accounts from random pairing and mutual invitations. The matchmaking engine is not implemented yet.
 
@@ -193,8 +195,8 @@ GitHub Actions runs the migration validator, dependency audit, TypeScript checks
 
 ## Next development milestones
 
-1. Finalize the countable-message definition and base message-to-progress formula before enabling progress awards.
-2. Finalize the countable-message definition and base message-to-progress formula, then implement message progress and daily limits.
+1. Approve the base message-to-XP/evolution formula before converting pending message counts into XP or stage progress.
+2. Implement a real Telegram Stars invoice/checkout and verified payment event flow before any Plus subscription can become active.
 3. Define account XP/level progression, achievements and tasks where rules remain open.
 4. Define acquisition methods for the remaining seven characters without changing the free starter choice.
 5. Build the account-owned Market, inventory and room systems after item categories/effects are finalized.
