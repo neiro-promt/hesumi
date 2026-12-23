@@ -68,6 +68,8 @@ type AccountData = {
   characters: Character[];
   characterAcquisitions: CharacterAcquisition[];
   wallet: { balance: number } | null;
+  plus: { active: boolean; startsAt: string | null; expiresAt: string | null; priceStars: number; periodDays: number; autoRenew: boolean };
+  plusPayments: { amount: number; currency: string; status: "paid" | "refunded"; createdAt: string; refundedAt: string | null }[];
 };
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -179,6 +181,8 @@ export default function AccountApp() {
   const [greetingCharacterId, setGreetingCharacterId] = useState<CharacterSpriteId | null>(null);
   const [accountTimezoneDraft, setAccountTimezoneDraft] = useState("UTC");
   const [groupTimezoneDraft, setGroupTimezoneDraft] = useState("Europe/Amsterdam");
+  const [plusCheckoutBusy, setPlusCheckoutBusy] = useState(false);
+  const [plusNotice, setPlusNotice] = useState("");
 
   const loadAccount = useCallback(async (sessionToken: string) => {
     const data = await fetchAccount(sessionToken);
@@ -504,6 +508,42 @@ export default function AccountApp() {
 
   const account = accountData?.account;
 
+  const purchasePlus = async () => {
+    if (!token || plusCheckoutBusy) return;
+    setPlusCheckoutBusy(true);
+    setPlusNotice("Готовим защищённый счёт Telegram Stars…");
+    try {
+      const response = await fetch(`${apiBase}/api/plus/invoice`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` }
+      });
+      const result = await response.json() as { error?: string; invoiceUrl?: string };
+      if (!response.ok || !result.invoiceUrl) throw new Error(result.error ?? "Не удалось создать счёт.");
+      WebApp.openInvoice(result.invoiceUrl, async (status) => {
+        if (status === "paid") {
+          setPlusNotice("Платёж принят Telegram. Проверяем активацию Plus…");
+          try {
+            const updated = await fetchAccount(token);
+            setAccountData(updated);
+            setPlusNotice(updated.plus.active
+              ? "HESUMI Plus активирован. Спасибо за поддержку!"
+              : "Telegram подтвердил оплату. Активация ещё обрабатывается — обнови статус чуть позже.");
+          } catch {
+            setPlusNotice("Оплата отправлена. Не удалось обновить статус — попробуй обновить приложение.");
+          }
+        } else if (status === "cancelled") {
+          setPlusNotice("Оплата отменена. Подписка не изменена.");
+        } else {
+          setPlusNotice("Telegram не завершил оплату. Plus не активирован.");
+        }
+        setPlusCheckoutBusy(false);
+      });
+    } catch (error) {
+      setPlusNotice(error instanceof Error ? error.message : "Не удалось открыть оплату Telegram Stars.");
+      setPlusCheckoutBusy(false);
+    }
+  };
+
   return (
     <main className="hesumi-shell">
       <header className="topbar">
@@ -546,6 +586,42 @@ export default function AccountApp() {
               <strong>{accountData.wallet ? accountData.wallet.balance.toLocaleString("ru-RU") : "—"}</strong>
               <small>{accountData.wallet ? "Coins" : "кошелёк не активирован"}</small>
             </article>
+          </section>
+
+          <section className="panel plus-panel">
+            <div className="section-heading">
+              <div><p className="eyebrow">ПОДДЕРЖИ МИР HESUMI</p><h2>HESUMI Plus</h2></div>
+              <span className="heading-stamp">✦</span>
+            </div>
+            <div className={accountData.plus.active ? "plus-status active" : "plus-status"}>
+              <strong>{accountData.plus.active ? "PLUS АКТИВЕН" : "БЕСПЛАТНЫЙ АККАУНТ"}</strong>
+              <span>{accountData.plus.active && accountData.plus.expiresAt
+                ? `Действует до ${new Date(accountData.plus.expiresAt.replace(" ", "T") + "Z").toLocaleString()}`
+                : "Открой больше возможностей вместе с HESUMI."}</span>
+            </div>
+            <div className="plus-price"><strong>200</strong><span>⭐ Telegram Stars</span><small>30 дней доступа · разовая оплата</small></div>
+            <ul className="plus-benefits">
+              <li>7 500 сообщений в сутки на всю основную группу</li>
+              <li>Совместные игры с другими пользователями Plus</li>
+              <li>250 Coins при продлении — только после отдельного согласования механики начисления</li>
+              <li>Выбор редкого предмета по действующим правилам Plus</li>
+            </ul>
+            <p className="plus-no-renew">Автоматическое продление отключено. Следующий платёж — только по твоему действию.</p>
+            <button className="plus-buy-button" disabled={busy || plusCheckoutBusy} onClick={() => void purchasePlus()}>
+              {plusCheckoutBusy ? "ПОДГОТАВЛИВАЕМ…" : accountData.plus.active ? "ПРОДЛИТЬ PLUS · 200 ⭐" : "ПОДКЛЮЧИТЬ PLUS · 200 ⭐"}
+            </button>
+            {plusNotice && <p className="plus-notice" role="status">{plusNotice}</p>}
+            {accountData.plusPayments.length > 0 && (
+              <div className="plus-history">
+                <strong>История платежей</strong>
+                {accountData.plusPayments.map((payment, index) => (
+                  <div key={payment.createdAt + index}>
+                    <span>{new Date(payment.createdAt.replace(" ", "T") + "Z").toLocaleDateString()}</span>
+                    <b>{payment.amount} ⭐ · {payment.status === "refunded" ? "возвращено" : "оплачено"}</b>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="panel group-panel">
