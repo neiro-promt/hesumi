@@ -39,6 +39,9 @@ function makeDb() {
     { id: "char-1", character_id: "kitten", stage: "baby", is_active: 1, created_at: "2026-12-22 10:00:00" },
     { id: "char-2", character_id: "dragon", stage: "egg", is_active: 0, created_at: "2026-12-23 10:00:00" }
   ];
+  const groups = [
+    { chat_id: "-1001234567890", chat_title: "HESUMI group", chat_type: "supergroup", last_seen_at: "2026-12-23 11:00:00", is_primary: 1 }
+  ];
 
   return {
     prepare(query: string) {
@@ -50,10 +53,15 @@ function makeDb() {
           if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
           if (query.includes("LEFT JOIN account_profiles")) return account as T;
           if (query.includes("SELECT balance FROM account_coin_wallets")) return { balance: 125 } as T;
+          if (query.includes("SELECT id FROM users")) return { id: 7 } as T;
           return null;
+        },
+        async run() {
+          return { meta: { changes: 1 } };
         },
         async all<T>() {
           if (query.includes("FROM account_characters")) return { results: characters as T[] };
+          if (query.includes("FROM telegram_group_memberships")) return { results: groups as T[] };
           return { results: [] as T[] };
         }
       };
@@ -87,7 +95,15 @@ describe("GET /api/account", () => {
         totalCountedMessages: 540,
         pendingMessages: 40
       },
-      groups: [],
+      groups: [
+        {
+          chatId: "-1001234567890",
+          title: "HESUMI group",
+          type: "supergroup",
+          lastSeenAt: "2026-12-23 11:00:00",
+          isPrimary: true
+        }
+      ],
       characters: [
         {
           id: "char-1",
@@ -289,5 +305,50 @@ describe("POST /api/telegram/webhook", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true, ignored: true });
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+
+describe("PUT /api/account/primary-group", () => {
+  it("allows an authenticated user to select a group observed by the bot", async () => {
+    const token = await makeSession("123456789");
+    const env = {
+      DB: makeDb(),
+      SESSION_SECRET: SECRET
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/account/primary-group", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "-1001234567890" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      updated: true,
+      primaryGroupId: "-1001234567890"
+    });
+  });
+
+  it("rejects malformed group IDs", async () => {
+    const token = await makeSession("123456789");
+    const env = {
+      DB: makeDb(),
+      SESSION_SECRET: SECRET
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/account/primary-group", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "not-a-telegram-chat" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(400);
   });
 });
