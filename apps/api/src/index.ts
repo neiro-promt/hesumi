@@ -530,9 +530,6 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   }
 
   const eventKey = [update.update_id, chatId, messageId, account.id, scope, usageDate];
-  const dedupeStatement = env.DB.prepare(
-    "INSERT OR IGNORE INTO telegram_counted_messages (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted) VALUES (?, ?, ?, ?, ?, ?, 0)"
-  ).bind(...eventKey);
 
   const countStatement = scope === "group"
     ? env.DB.prepare(
