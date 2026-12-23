@@ -56,6 +56,8 @@
 **Files:**
 - Create: `apps/web/src/CharacterSprite.tsx`
 - Create: `apps/web/src/CharacterSprite.test.tsx`
+- Create: `apps/web/src/character-interactions.ts`
+- Create: `apps/web/src/character-interactions.test.ts`
 - Modify: `apps/web/src/AccountApp.tsx`
 - Modify: `apps/web/src/account.css`
 - Modify: `vitest.config.ts`
@@ -67,6 +69,7 @@
 - [x] **Step 1: Implement the selection action** with busy/error states and a server reload after success.
 - [x] **Step 2: Replace the empty-collection placeholder** with eight selectable cards using the approved display names and traits.
 - [x] **Step 2a: Add eight individual SVG silhouettes** with stage-aware visual variants and character-specific idle motion; add React server-rendered component tests and include TSX tests in Vitest.
+- [x] **Step 2b: Add a distinct cosmetic greeting for each character**, accessible from the first-run cards and the active collection; greetings do not touch XP, Coins or progress.
 - [x] **Step 3: Keep the normal collection UI** for any account that already owns characters; never infer or persist ownership in browser storage.
 - [x] **Step 4: Run TypeScript checks and production build**, then commit the UI.
 
@@ -93,10 +96,11 @@
 - The API creates the starter character and acquisition history atomically; the migration and endpoint preserve existing character collections and do not touch wallets or Coins.
 - The UI displays eight free starter cards only for an account whose server-owned collection and starter history are both empty.
 - `CharacterSprite` provides eight original crisp-edge SVG silhouettes with stage-aware variants across all five approved stages; the selection and collection use these sprites with eight distinct idle motions. Vitest now includes TSX tests, with 9 sprite-rendering assertions.
+- `character-interactions.ts` provides eight unique, cosmetic character greetings; users can preview them during selection and greet their active character from the collection. No progress, XP or Coins are awarded.
 - **TDD RED:** a database-write failure regression test demonstrated that a failed D1 batch was incorrectly returned as `409 Conflict`.
 - **TDD GREEN:** the handler now returns `500` when the atomic write fails without an existing winner, while preserving `200`/`409` for same/different concurrent selections.
-- Latest confirmed code CI: [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073) — 92/92 tests passed across 6 test files, all 14 D1 migrations/config checks passed, TypeScript and production build passed, npm audit reported 0 vulnerabilities.
-- The final sprite and Vitest configuration commits passed CI in [51374363073](https://github.com/neiro-promt/hesumi/actions/runs/51374363073). The latest verification after all documentation follow-ups is [51374592045](https://github.com/neiro-promt/hesumi/actions/runs/51374592045), also green with 92/92 tests.
+- Latest confirmed code CI: [51375434318](https://github.com/neiro-promt/hesumi/actions/runs/51375434318) — 101/101 tests passed across 7 test files, all 14 D1 migrations/config checks passed, TypeScript and production build passed, npm audit reported 0 vulnerabilities.
+- The final sprite, greeting-interaction and Vitest configuration commits passed CI in [51375434318](https://github.com/neiro-promt/hesumi/actions/runs/51375434318), with 101/101 tests.
 
 ## Execution notes
 
