@@ -800,3 +800,136 @@ describe("account-owned blocking APIs", () => {
     expect(fake.queries[0]).toContain("DELETE FROM account_blocks");
   });
 });
+
+
+describe("account admin endpoints", () => {
+  function makeAdminDb() {
+    const stats = {
+      users: 12,
+      banned_users: 1,
+      active_pairs: 0,
+      pending_pairs: 0,
+      pets: 0,
+      coins_in_circulation: 0,
+      friendships: 0,
+      account_profiles: 10,
+      account_characters: 8,
+      active_account_characters: 7,
+      account_wallets: 4,
+      account_coins_in_circulation: 850,
+      account_blocks: 2,
+      observed_group_memberships: 14,
+      observed_groups: 3,
+      total_counted_messages: 5400
+    };
+    const accounts = [{
+      telegram_id: "987654321",
+      first_name: "Mochi",
+      username: "mochi_user",
+      is_banned: 0,
+      banned_reason: null,
+      created_at: "2026-12-20 10:00:00",
+      last_seen_at: "2026-12-23 10:00:00",
+      primary_group_id: "-1001234567890",
+      total_counted_messages: 540,
+      pending_messages: 40,
+      active_character: "kitten:baby",
+      coin_balance: 125,
+      blocked_accounts: 1
+    }];
+    return {
+      db: {
+        prepare(query: string) {
+          return {
+            bind(..._values: unknown[]) { return this; },
+            async first<T>() {
+              if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+              if (query.includes("AS account_profiles")) return stats as T;
+              return null;
+            },
+            async all<T>() {
+              if (query.includes("FROM users u LEFT JOIN account_profiles")) return { results: accounts as T[] };
+              return { results: [] as T[] };
+            }
+          };
+        }
+      }
+    };
+  }
+
+  it("returns account-owned operational metrics to an allowlisted admin", async () => {
+    const fake = makeAdminDb();
+    const token = await makeSession("123456789");
+    const env = {
+      DB: fake.db,
+      SESSION_SECRET: SECRET,
+      ADMIN_TELEGRAM_IDS: "123456789"
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/admin/overview", {
+        headers: { authorization: "Bearer " + token }
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      stats: {
+        account_profiles: 10,
+        account_characters: 8,
+        active_account_characters: 7,
+        account_coins_in_circulation: 850,
+        account_blocks: 2,
+        observed_groups: 3,
+        total_counted_messages: 5400
+      }
+    });
+  });
+
+  it("lists account-owned user state for an allowlisted admin", async () => {
+    const fake = makeAdminDb();
+    const token = await makeSession("123456789");
+    const env = {
+      DB: fake.db,
+      SESSION_SECRET: SECRET,
+      ADMIN_TELEGRAM_IDS: "123456789"
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/admin/accounts", {
+        headers: { authorization: "Bearer " + token }
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      accounts: [{
+        telegram_id: "987654321",
+        primary_group_id: "-1001234567890",
+        active_character: "kitten:baby",
+        coin_balance: 125
+      }]
+    });
+  });
+
+  it("denies admin endpoints to accounts outside the allowlist", async () => {
+    const fake = makeAdminDb();
+    const token = await makeSession("123456789");
+    const env = {
+      DB: fake.db,
+      SESSION_SECRET: SECRET,
+      ADMIN_TELEGRAM_IDS: "555555555"
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/admin/accounts", {
+        headers: { authorization: "Bearer " + token }
+      }),
+      env
+    );
+
+    expect(response.status).toBe(403);
+  });
+});
