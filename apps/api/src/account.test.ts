@@ -33,14 +33,16 @@ function makeDb(acquisitions: Array<{ character_instance_id: string; character_i
     created_at: "2026-12-23 10:00:00",
     primary_group_id: "-1001234567890",
     total_counted_messages: 540,
-    pending_messages: 40
+    pending_messages: 40,
+    time_zone: "UTC",
+    time_zone_set_at: null
   };
   const characters = [
     { id: "char-1", character_id: "kitten", stage: "baby", is_active: 1, created_at: "2026-12-22 10:00:00" },
     { id: "char-2", character_id: "dragon", stage: "egg", is_active: 0, created_at: "2026-12-23 10:00:00" }
   ];
   const groups = [
-    { chat_id: "-1001234567890", chat_title: "HESUMI group", chat_type: "supergroup", last_seen_at: "2026-12-23 11:00:00", is_primary: 1 }
+    { chat_id: "-1001234567890", chat_title: "HESUMI group", chat_type: "supergroup", last_seen_at: "2026-12-23 11:00:00", time_zone: null, is_primary: 1 }
   ];
   const blocks = [
     { telegram_id: "987654321", first_name: "Blocked user", username: "blocked_user", created_at: "2026-12-23 12:00:00" }
@@ -98,7 +100,9 @@ describe("GET /api/account", () => {
         createdAt: "2026-12-23 10:00:00",
         primaryGroupId: "-1001234567890",
         totalCountedMessages: 540,
-        pendingMessages: 40
+        pendingMessages: 40,
+        timeZone: "UTC",
+        timeZoneConfigured: false
       },
       groups: [
         {
@@ -106,6 +110,7 @@ describe("GET /api/account", () => {
           title: "HESUMI group",
           type: "supergroup",
           lastSeenAt: "2026-12-23 11:00:00",
+          timeZone: null,
           isPrimary: true
         }
       ],
@@ -222,8 +227,16 @@ describe("GET /api/account", () => {
 describe("POST /api/telegram/webhook", () => {
   const webhookSecret = "telegram-webhook-secret-with-at-least-32-bytes";
 
-  function makeWebhookDb(firstInsertChanges = 1) {
+  function makeWebhookDb(options?: {
+    firstInsertChanges?: number;
+    messageInsertChanges?: number;
+    primaryGroupId?: string | null;
+    accountTimeZone?: string;
+    plus?: boolean;
+    groupTimeZone?: string | null;
+  }) {
     const calls: Array<{ query: string; values: unknown[] }> = [];
+    let batchNumber = 0;
     return {
       calls,
       db: {
@@ -231,20 +244,48 @@ describe("POST /api/telegram/webhook", () => {
           const statement = {
             query,
             values: [] as unknown[],
-            bind(...values: unknown[]) {
-              this.values = values;
-              return this;
+            bind(...values: unknown[]) { this.values = values; return this; },
+            async first<T>() {
+              if (query.includes("SELECT u.id, p.primary_group_id")) {
+                return {
+                  id: 7,
+                  primary_group_id: options?.primaryGroupId === undefined ? "-1001234567890" : options.primaryGroupId,
+                  time_zone: options?.accountTimeZone ?? "UTC"
+                } as T;
+              }
+              if (query.includes("FROM telegram_group_settings")) {
+                return options?.groupTimeZone ? { time_zone: options.groupTimeZone } as T : null;
+              }
+              return null;
+            },
+            async all<T>() {
+              if (query.includes("FROM account_plus_subscriptions")) {
+                return { results: options?.plus ? [{
+                  provider: "telegram_stars", status: "active",
+                  startsAt: "2026-12-01 00:00:00", expiresAt: "2027-01-01 00:00:00"
+                }] as T[] : [] as T[] };
+              }
+              return { results: [] as T[] };
             }
           };
           return statement;
         },
         async batch(statements: unknown[]) {
           calls.push(...(statements as typeof calls));
+          batchNumber += 1;
+          if (batchNumber === 1) {
+            return [
+              { meta: { changes: options?.firstInsertChanges ?? 1 } },
+              { meta: { changes: 1 } },
+              { meta: { changes: 1 } },
+              { meta: { changes: 1 } }
+            ];
+          }
           return [
-            { meta: { changes: firstInsertChanges } },
-            { meta: { changes: 1 } },
-            { meta: { changes: 1 } },
-            { meta: { changes: 1 } }
+            { meta: { changes: options?.messageInsertChanges ?? 1 } },
+            { meta: { changes: options?.messageInsertChanges ?? 1 } },
+            { meta: { changes: options?.messageInsertChanges ?? 1 } },
+            { meta: { changes: options?.messageInsertChanges ?? 1 } }
           ];
         }
       }
@@ -279,15 +320,17 @@ describe("POST /api/telegram/webhook", () => {
     );
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, duplicate: false, registered: true });
-    expect(fake.calls).toHaveLength(4);
+    await expect(response.json()).resolves.toEqual({ ok: true, duplicate: false, registered: true, counted: true, scope: "account", limit: 5000 });
+    expect(fake.calls).toHaveLength(8);
     expect(fake.calls[0].query).toContain("telegram_processed_updates");
     expect(fake.calls[3].query).toContain("telegram_group_memberships");
+    expect(fake.calls[4].query).toContain("telegram_counted_messages");
+    expect(fake.calls[5].query).toContain("account_message_usage_state");
     expect(JSON.stringify(fake.calls)).not.toContain("this message body must not be persisted");
   });
 
   it("reports duplicate update IDs without counting message content", async () => {
-    const fake = makeWebhookDb(0);
+    const fake = makeWebhookDb({ firstInsertChanges: 0 });
     const env = {
       DB: fake.db,
       TELEGRAM_WEBHOOK_SECRET: webhookSecret
@@ -303,7 +346,7 @@ describe("POST /api/telegram/webhook", () => {
     );
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, duplicate: true, registered: true });
+    await expect(response.json()).resolves.toEqual({ ok: true, duplicate: true, registered: true, counted: false });
   });
 
   it("rejects requests with an incorrect webhook secret", async () => {
