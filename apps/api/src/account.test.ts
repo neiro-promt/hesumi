@@ -64,6 +64,7 @@ function makeDb() {
         },
         async all<T>() {
           if (query.includes("FROM account_characters")) return { results: characters as T[] };
+          if (query.includes("FROM account_character_acquisitions")) return { results: [] as T[] };
           if (query.includes("FROM telegram_group_memberships")) return { results: groups as T[] };
           if (query.includes("FROM account_blocks")) return { results: blocks as T[] };
           return { results: [] as T[] };
@@ -116,6 +117,7 @@ describe("GET /api/account", () => {
           createdAt: "2026-12-23 12:00:00"
         }
       ],
+      characterAcquisitions: [],
       characters: [
         {
           id: "char-1",
@@ -1024,5 +1026,204 @@ describe("admin account moderation", () => {
 
     expect(response.status).toBe(400);
     expect(fake.batches).toHaveLength(0);
+  });
+});
+
+
+describe("POST /api/characters/choose-starter", () => {
+  type StarterCharacter = { id: string; character_id: string; stage: string; is_active: number; created_at: string };
+  type Acquisition = { id: string; character_instance_id: string; character_id: string; source: string; source_reference: string | null; acquired_at: string };
+
+  function makeStarterDb(options: {
+    users?: Record<string, number>;
+    characters?: StarterCharacter[];
+    acquisitions?: Acquisition[];
+  } = {}) {
+    const users = options.users ?? { "123456789": 7, "987654321": 8 };
+    const characters = [...(options.characters ?? [])];
+    const acquisitions = [...(options.acquisitions ?? [])];
+    const queries: string[] = [];
+    let batchCalls = 0;
+    const db = {
+      prepare(query: string) {
+        const statement = {
+          values: [] as unknown[],
+          bind(...values: unknown[]) { this.values = values; return this; },
+          async first<T>() {
+            queries.push(query);
+            if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+            if (query.includes("SELECT id FROM users WHERE telegram_id")) {
+              const id = users[String(this.values[0])];
+              return id ? { id } as T : null;
+            }
+            if (query.includes("FROM account_character_acquisitions")) {
+              const userId = Number(this.values[0]);
+              const source = query.includes("source = 'starter_selection'") ? "starter_selection" : String(this.values[1]);
+              const row = acquisitions.find((item) => item.source === source && item.id.startsWith(String(userId) + ":"));
+              return row ? {
+                id: row.id,
+                character_instance_id: row.character_instance_id,
+                character_id: row.character_id,
+                source: row.source,
+                source_reference: row.source_reference,
+                acquired_at: row.acquired_at
+              } as T : null;
+            }
+            if (query.includes("FROM account_characters WHERE user_id")) {
+              const userId = Number(this.values[0]);
+              const row = characters.find((item) => item.id.startsWith(String(userId) + ":"));
+              return row ? { id: row.id, character_id: row.character_id } as T : null;
+            }
+            return null;
+          },
+          async all<T>() {
+            queries.push(query);
+            if (query.includes("FROM account_characters")) return { results: characters.filter((row) => row.id.startsWith("7:")) as T[] };
+            if (query.includes("FROM account_character_acquisitions")) return { results: acquisitions.filter((row) => row.id.startsWith("7:")) as T[] };
+            return { results: [] as T[] };
+          }
+        };
+        return statement;
+      },
+      async batch(statements: Array<{ query: string; values: unknown[] }>) {
+        batchCalls += 1;
+        const characterInsert = statements[0];
+        const historyInsert = statements[1];
+        const [characterId, userId, characterType] = characterInsert.values as [string, number, string];
+        const existingCharacter = characters.find((item) => item.id.startsWith(String(userId) + ":"));
+        const existingStarter = acquisitions.find((item) => item.id.startsWith(String(userId) + ":") && item.source === "starter_selection");
+        let characterChanges = 0;
+        let historyChanges = 0;
+        if (!existingCharacter && !existingStarter) {
+          characters.push({
+            id: characterId,
+            character_id: characterType,
+            stage: "egg",
+            is_active: 1,
+            created_at: "2026-12-23 12:00:00"
+          });
+          characterChanges = 1;
+          const [acquisitionId, historyUserId, instanceId, characterIdForHistory] = historyInsert.values as [string, number, string, string];
+          acquisitions.push({
+            id: acquisitionId,
+            character_instance_id: instanceId,
+            character_id: characterIdForHistory,
+            source: "starter_selection",
+            source_reference: null,
+            acquired_at: "2026-12-23 12:00:00"
+          });
+          historyChanges = 1;
+        }
+        return [{ meta: { changes: characterChanges } }, { meta: { changes: historyChanges } }];
+      }
+    };
+    return { db, characters, acquisitions, queries, get batchCalls() { return batchCalls; } };
+  }
+
+  async function requestStarter(telegramId: string, characterId: string, db: ReturnType<typeof makeStarterDb>) {
+    const token = await makeSession(telegramId);
+    return worker.fetch(
+      new Request("https://hesumi.test/api/characters/choose-starter", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterId })
+      }),
+      { DB: db.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1]
+    );
+  }
+
+  it("grants one free active egg and writes acquisition history for the authenticated account", async () => {
+    const fake = makeStarterDb();
+    const response = await requestStarter("123456789", "kitten", fake);
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      selected: true,
+      alreadySelected: false,
+      character: { characterId: "kitten", stage: "egg", isActive: true },
+      acquisition: { characterId: "kitten", source: "starter_selection" }
+    });
+    expect(fake.characters).toHaveLength(1);
+    expect(fake.characters[0]).toMatchObject({ character_id: "kitten", stage: "egg", is_active: 1 });
+    expect(fake.acquisitions).toHaveLength(1);
+    expect(fake.batchCalls).toBe(1);
+    expect(fake.queries.some((query) => query.includes("account_coin_wallets"))).toBe(false);
+  });
+
+  it("returns the same starter on a retry without creating another character or history row", async () => {
+    const fake = makeStarterDb();
+    const first = await requestStarter("123456789", "panda", fake);
+    const second = await requestStarter("123456789", "panda", fake);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({
+      selected: true,
+      alreadySelected: true,
+      character: { characterId: "panda", stage: "egg", isActive: true }
+    });
+    expect(fake.characters).toHaveLength(1);
+    expect(fake.acquisitions).toHaveLength(1);
+    expect(fake.batchCalls).toBe(1);
+  });
+
+  it("rejects a different second choice without replacing the saved starter", async () => {
+    const fake = makeStarterDb();
+    await requestStarter("123456789", "kitten", fake);
+    const second = await requestStarter("123456789", "dragon", fake);
+
+    expect(second.status).toBe(409);
+    expect(fake.characters).toHaveLength(1);
+    expect(fake.characters[0].character_id).toBe("kitten");
+    expect(fake.acquisitions).toHaveLength(1);
+    expect(fake.batchCalls).toBe(1);
+  });
+
+  it("rejects an account that already owns a character without starter history", async () => {
+    const fake = makeStarterDb({
+      characters: [{ id: "7:existing-character", character_id: "rabbit", stage: "baby", is_active: 1, created_at: "2026-12-20 10:00:00" }]
+    });
+    const response = await requestStarter("123456789", "dog", fake);
+
+    expect(response.status).toBe(409);
+    expect(fake.characters).toHaveLength(1);
+    expect(fake.acquisitions).toHaveLength(0);
+    expect(fake.batchCalls).toBe(0);
+  });
+
+  it("does not allow a client to select a character outside the approved catalogue", async () => {
+    const fake = makeStarterDb();
+    const response = await requestStarter("123456789", "sproutling", fake);
+
+    expect(response.status).toBe(400);
+    expect(fake.characters).toHaveLength(0);
+    expect(fake.batchCalls).toBe(0);
+  });
+
+  it("requires an authenticated Telegram account", async () => {
+    const fake = makeStarterDb();
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/choose-starter", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ characterId: "kitten" })
+      }),
+      { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1]
+    );
+
+    expect(response.status).toBe(401);
+    expect(fake.batchCalls).toBe(0);
+  });
+
+  it("isolates starter ownership by Telegram account", async () => {
+    const fake = makeStarterDb();
+    const first = await requestStarter("123456789", "kitten", fake);
+    const second = await requestStarter("987654321", "turtle", fake);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(fake.characters).toHaveLength(2);
+    expect(fake.characters.map((item) => item.character_id)).toEqual(["kitten", "turtle"]);
+    expect(fake.acquisitions).toHaveLength(2);
   });
 });
