@@ -4,6 +4,7 @@ import {
   getMessageAllowance,
   getMessageUsageScope,
   getMoscowUsageDate,
+  getNextLocalMidnight,
   getUsageDate
 } from "./message-limits";
 
@@ -39,7 +40,7 @@ describe("timezone-aware usage date", () => {
     expect(getUsageDate(Date.parse("2026-12-22T20:59:59.000Z"), "Asia/Tokyo")).toBe("2026-12-23");
   });
 
-  it("rejects invalid timestamps and timezones", () => {
+  it("finds the next local midnight across daylight-saving transitions", () => {\n    const spring = getNextLocalMidnight(Date.parse("2026-03-28T12:00:00.000Z"), "Europe/Amsterdam");\n    expect(new Date(spring).toISOString()).toBe("2026-03-28T23:00:00.000Z");\n    const autumn = getNextLocalMidnight(Date.parse("2026-10-25T10:00:00.000Z"), "Europe/Amsterdam");\n    expect(new Date(autumn).toISOString()).toBe("2026-10-25T23:00:00.000Z");\n  });\n\n  it("rejects invalid timestamps and timezones", () => {
     expect(() => getUsageDate(Number.NaN, "UTC")).toThrow(RangeError);
     expect(() => getUsageDate(Date.now(), "not-a-timezone")).toThrow(RangeError);
     expect(() => getUsageDate(Date.now(), "")).toThrow(RangeError);
