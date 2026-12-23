@@ -501,20 +501,21 @@ describe("scheduled Telegram webhook maintenance", () => {
       DB: {
         prepare(query: string) {
           queries.push(query);
-          return {
-            async run() {
-              return { meta: { changes: 3 } };
-            }
-          };
+          return { query };
+        },
+        async batch(statements: Array<{ query: string }>) {
+          return statements.map(() => ({ meta: { changes: 3 } }));
         }
       }
     } as unknown as Parameters<typeof worker.fetch>[1];
 
     await worker.scheduled({} as ScheduledController, env);
 
-    expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(2);
     expect(queries[0]).toContain("DELETE FROM telegram_processed_updates");
     expect(queries[0]).toContain("datetime('now', '-2 days')");
+    expect(queries[1]).toContain("DELETE FROM telegram_counted_messages");
+    expect(queries[1]).toContain("datetime('now', '-30 days')");
   });
 });
 
