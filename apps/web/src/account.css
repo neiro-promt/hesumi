@@ -308,5 +308,5 @@ footer span { color: #d89c86; margin: 0 5px; }
   .starter-details span { font-size: 7px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .starter-emoji { animation: none !important; }
+  .starter-emoji, .character-emoji { animation: none !important; }
 }
