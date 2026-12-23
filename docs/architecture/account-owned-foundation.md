@@ -7,13 +7,13 @@ This milestone introduces the first additive data/API layer for HESUMI's account
 ## Additive D1 schema
 
 - `account_profiles`: one row per Telegram account; primary group selection and account-level message counters.
-- `account_characters`: account-owned character collection; only approved character IDs and five approved stages are accepted. A partial unique index prevents more than one active character per account. No character is automatically granted.
+- `account_characters`: account-owned character collection; only approved character IDs and five approved stages are accepted. A partial unique index prevents more than one active character per account. The first character is chosen by the user for free at Egg stage and becomes active.
 - `account_coin_wallets` and `account_coin_ledger`: account-owned wallet/ledger. Wallet rows are not seeded and have no implicit starting balance.
 - `account_daily_message_usage`: account/date-scoped daily counted-message totals.
 - `telegram_processed_updates`: unique Telegram update IDs for idempotent processing.
 - `telegram_group_memberships`: groups observed for an individual Telegram account.
 
-Migrations `0011_account_owned_foundation.sql` and `0012_telegram_group_memberships.sql` are additive. Existing pair tables and rows remain untouched.
+Migrations `0011_account_owned_foundation.sql`, `0012_telegram_group_memberships.sql`, `0013_account_blocks.sql` and `0014_character_acquisition_history.sql` are additive. Existing pair tables and rows remain untouched.
 
 ## API
 
@@ -52,6 +52,12 @@ The webhook currently does not increment message counters, award progress, or en
 
 The existing server-side Telegram ID allowlist protects the admin API. `GET /api/admin/overview` now includes account-owned metrics; `GET /api/admin/accounts` lists account state; existing audited `POST /api/admin/users/ban` supports ban/unban. The Mini App displays this dashboard only when both admin endpoints confirm access. Admin IDs are identified in the account list and cannot be moderated through the endpoint.
 
+## Starter character selection and acquisition history
+
+`POST /api/characters/choose-starter` accepts one of the eight approved character IDs. It derives the user from the authenticated Telegram session, creates an active Egg-stage character, and writes a `starter_selection` provenance row in one D1 batch. No Coins, wallet or ledger record is created. The deterministic per-account idempotency key and unique partial index prevent repeat grants; the same choice is returned on retry and a different choice receives `409 Conflict`. Accounts with an existing collection but no starter history are not modified.
+
+`account_character_acquisitions` stores the owning account, character instance, character ID, extensible source, optional source reference, idempotency key and timestamp. The source column is intentionally open to future acquisition channels; no future grant methods or prices are enabled. `GET /api/account` returns the acquisition history.
+
 ## Evolution domain and transaction API
 
 `apps/api/src/domain/evolution.ts` provides a pure, side-effect-free decision function for the approved stage prices. It validates the supplied balance and returns the next stage and remaining balance.
@@ -62,7 +68,7 @@ The existing server-side Telegram ID allowlist protects the admin API. `GET /api
 
 ## Intentionally not implemented yet
 
-- Automatic initial character grant/selection: ownership/onboarding policy is not yet specified.
+- Acquisition methods and prices for the remaining seven characters are not yet specified; no such methods are enabled.
 - Starting Coins and wallet creation policy.
 - Message countability, progress formula, and daily cap enforcement.
 - Plus entitlements and payment processing.
