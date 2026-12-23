@@ -112,3 +112,205 @@ describe("POST /api/plus/invoice", () => {
     expect(db.writes.some((write) => write.query.includes("SET status = 'failed'"))).toBe(true);
   });
 });
+
+
+describe("Telegram Stars payment webhook", () => {
+  const webhookSecret = "telegram-webhook-secret-with-at-least-32-bytes";
+  const order = {
+    id: "order-123",
+    user_id: 42,
+    telegram_id: "123456789",
+    amount: 200,
+    currency: "XTR",
+    status: "pending",
+    expires_at: "2026-12-23 23:59:59",
+    invoice_url: "https://t.me/$test"
+  };
+
+  function makePaymentDb(options?: { duplicate?: boolean; approved?: boolean }) {
+    const batches: Array<Array<{ query: string; values: unknown[] }>> = [];
+    const writes: Array<{ query: string; values: unknown[] }> = [];
+    return {
+      batches,
+      writes,
+      db: {
+        prepare(query: string) {
+          const statement = {
+            values: [] as unknown[],
+            bind(...values: unknown[]) { this.values = values; return this; },
+            async first<T>() {
+              if (query.includes("SELECT o.id, o.user_id, u.telegram_id") && query.includes("telegram_star_orders")) return order as T;
+              if (query.includes("SELECT 1 AS approved FROM telegram_star_precheckout_queries")) {
+                return options?.approved === false ? null : { approved: 1 } as T;
+              }
+              if (query.includes("SELECT status FROM telegram_star_payments")) {
+                return options?.duplicate ? { status: "paid" } as T : null;
+              }
+              return null;
+            },
+            async run() {
+              writes.push({ query, values: this.values });
+              return { meta: { changes: 1 } };
+            }
+          };
+          return statement;
+        },
+        async batch(statements: Array<{ query: string; values: unknown[] }>) {
+          batches.push(statements);
+          const changes = options?.duplicate ? 0 : 1;
+          return statements.map(() => ({ meta: { changes } }));
+        }
+      }
+    };
+  }
+
+  it("approves a valid pre-checkout only after saving its approval record", async () => {
+    const fake = makePaymentDb();
+    const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ method: String(input).split("/").pop() ?? "", body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }));
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({
+        update_id: 90001,
+        pre_checkout_query: {
+          id: "pre-checkout-1",
+          from: { id: 123456789 },
+          currency: "XTR",
+          total_amount: 200,
+          invoice_payload: "hesumi_plus_v1:order-123:secret"
+        }
+      })
+    }), {
+      DB: fake.db,
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ preCheckoutApproved: true });
+    expect(fake.writes.some((write) => write.query.includes("INSERT OR IGNORE INTO telegram_star_precheckout_queries"))).toBe(true);
+    expect(calls[0].method).toBe("answerPreCheckoutQuery");
+    expect(calls[0].body).toMatchObject({ pre_checkout_query_id: "pre-checkout-1", ok: true });
+  });
+
+  it("rejects a pre-checkout with the wrong price", async () => {
+    const fake = makePaymentDb();
+    const calls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }));
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({
+        update_id: 90002,
+        pre_checkout_query: {
+          id: "pre-checkout-2",
+          from: { id: 123456789 },
+          currency: "XTR",
+          total_amount: 199,
+          invoice_payload: "hesumi_plus_v1:order-123:secret"
+        }
+      })
+    }), {
+      DB: fake.db,
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ preCheckoutApproved: false });
+    expect(calls[0]).toMatchObject({ ok: false });
+  });
+
+  it("activates Plus only for a matching confirmed successful_payment event", async () => {
+    const fake = makePaymentDb();
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({
+        update_id: 90003,
+        message: {
+          from: { id: 123456789, is_bot: false },
+          chat: { type: "private" },
+          successful_payment: {
+            currency: "XTR",
+            total_amount: 200,
+            invoice_payload: "hesumi_plus_v1:order-123:secret",
+            telegram_payment_charge_id: "telegram-charge-123"
+          }
+        }
+      })
+    }), {
+      DB: fake.db,
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ activated: true, periodDays: 30, duplicate: false });
+    expect(fake.batches).toHaveLength(1);
+    expect(fake.batches[0]).toHaveLength(5);
+    expect(fake.batches[0][0].query).toContain("INSERT OR IGNORE INTO telegram_star_payments");
+    expect(fake.batches[0][2].query).toContain("INSERT INTO account_plus_subscriptions");
+    expect(fake.batches[0][3].query).toContain("account_coin_ledger");
+    expect(fake.batches[0][4].query).toContain("account_coin_wallets");
+  });
+
+  it("does not extend Plus or award Coins when the same payment is delivered again", async () => {
+    const fake = makePaymentDb({ duplicate: true });
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({
+        update_id: 90004,
+        message: {
+          from: { id: 123456789, is_bot: false },
+          chat: { type: "private" },
+          successful_payment: {
+            currency: "XTR",
+            total_amount: 200,
+            invoice_payload: "hesumi_plus_v1:order-123:secret",
+            telegram_payment_charge_id: "telegram-charge-123"
+          }
+        }
+      })
+    }), {
+      DB: fake.db,
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ duplicate: true, activated: false });
+    expect(fake.batches).toHaveLength(1);
+  });
+
+  it("rejects a payment event when the Telegram payer does not own the order", async () => {
+    const fake = makePaymentDb();
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({
+        update_id: 90005,
+        message: {
+          from: { id: 987654321, is_bot: false },
+          chat: { type: "private" },
+          successful_payment: {
+            currency: "XTR",
+            total_amount: 200,
+            invoice_payload: "hesumi_plus_v1:order-123:secret",
+            telegram_payment_charge_id: "telegram-charge-foreign"
+          }
+        }
+      })
+    }), {
+      DB: fake.db,
+      BOT_TOKEN: "test-bot-token",
+      TELEGRAM_WEBHOOK_SECRET: webhookSecret
+    } as unknown as Parameters<typeof worker.fetch>[1]);
+    expect(response.status).toBe(400);
+    expect(fake.batches).toHaveLength(0);
+  });
+});
