@@ -90,3 +90,27 @@ export function getMessageUsageScope(context: MessageUsageContext): MessageUsage
 export function getMoscowUsageDate(timestampMs: number): string {
   return getUsageDate(timestampMs, "Europe/Moscow");
 }
+
+/**
+ * Finds the first instant belonging to the next local calendar date.
+ * Binary search avoids assuming a fixed UTC offset and handles DST transitions.
+ */
+export function getNextLocalMidnight(timestampMs: number, timeZone: string): number {
+  const currentDate = getUsageDate(timestampMs, timeZone);
+  let low = Math.floor(timestampMs);
+  let high = low + 48 * 60 * 60 * 1000;
+
+  while (getUsageDate(high, timeZone) === currentDate) {
+    high += 24 * 60 * 60 * 1000;
+    if (high - low > 96 * 60 * 60 * 1000) {
+      throw new RangeError("Could not find the next local midnight");
+    }
+  }
+
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (getUsageDate(middle, timeZone) === currentDate) low = middle;
+    else high = middle;
+  }
+  return high;
+}
