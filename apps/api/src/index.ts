@@ -2,7 +2,7 @@ import { evaluateEvolution } from "./domain/evolution";
 import { getCharacter } from "./domain/characters";
 import type { CharacterStage } from "./domain/characters";
 import { isCountableTelegramMessage, type TelegramUpdateLike } from "./domain/countable-message";
-import { getNextLocalMidnight, getUsageDate } from "./domain/message-limits";
+import { getMessageUsageScope, getNextLocalMidnight } from "./domain/message-limits";
 import { hasActiveGroupPlusSubscription } from "./domain/plus-entitlement";
 
 interface Env {
@@ -504,10 +504,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   ).bind(chatId).all<{ provider: string; status: string; startsAt: string; expiresAt: string }>();
   const groupHasPlus = hasActiveGroupPlusSubscription(groupSubscriptions.results, nowMs);
 
-  let scope: "account" | "group";
-  let usageDate: string;
-  let timeZone: string;
-  let resetAt: number;
+  let groupTimeZone: string | null = null;
   if (groupHasPlus) {
     const groupSettings = await env.DB.prepare(
       "SELECT time_zone FROM telegram_group_settings WHERE chat_id = ?"
@@ -515,15 +512,27 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
     if (!groupSettings) {
       return json({ error: "The primary Plus group must have a confirmed timezone before counting can continue" }, 503);
     }
-    scope = "group";
-    timeZone = groupSettings.time_zone;
-  } else {
-    scope = "account";
-    timeZone = account.time_zone || "UTC";
+    groupTimeZone = groupSettings.time_zone;
   }
 
+  let scope: "account" | "group";
+  let usageDate: string;
+  let timeZone: string;
+  let resetAt: number;
+  let usageLimit: 5000 | 7500;
   try {
-    usageDate = getUsageDate(nowMs, timeZone);
+    const usageScope = getMessageUsageScope({
+      timestampMs: nowMs,
+      isPlus: groupHasPlus,
+      accountId: String(account.id),
+      accountTimeZone: account.time_zone || "UTC",
+      primaryGroupId: chatId,
+      groupTimeZone
+    });
+    scope = usageScope.kind;
+    usageDate = usageScope.usageDate;
+    usageLimit = usageScope.limit;
+    timeZone = groupHasPlus ? groupTimeZone! : account.time_zone || "UTC";
     resetAt = getNextLocalMidnight(nowMs, timeZone);
   } catch {
     return json({ error: "A valid IANA timezone is required before message counting" }, 503);
@@ -615,7 +624,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
     registered: true,
     counted: eventInserted === 1 && counterChanged === 1,
     scope,
-    limit: scope === "group" ? 7500 : 5000
+    limit: usageLimit
   });
 }
 
