@@ -488,7 +488,7 @@ async function answerPreCheckout(env: Env, queryId: string, ok: boolean, errorMe
     pre_checkout_query_id: queryId,
     ok,
     ...(ok ? {} : { error_message: errorMessage || "Не удалось подтвердить заказ. Создай новый счёт." })
-  }, 8000);
+  }, 5000);
 }
 
 async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
@@ -499,14 +499,10 @@ async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env
     || typeof query.invoice_payload !== "string") return json({ ok: true, ignored: true });
 
   const order = await env.DB.prepare(
-    "SELECT o.id, o.user_id, u.telegram_id, o.amount, o.currency, o.status, o.expires_at FROM telegram_star_orders o JOIN users u ON u.id = o.user_id WHERE o.payload = ?"
+    "SELECT o.id, o.user_id, u.telegram_id, o.amount, o.currency, o.status, o.expires_at, o.invoice_url FROM telegram_star_orders o JOIN users u ON u.id = o.user_id WHERE o.payload = ?"
   ).bind(query.invoice_payload).first<{
-    id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string; expires_at: string;
+    id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string; expires_at: string; invoice_url: string | null;
   }>();
-  const invoiceReady = order
-    ? await env.DB.prepare("SELECT 1 AS invoice_ready FROM telegram_star_orders WHERE id = ? AND invoice_url IS NOT NULL")
-      .bind(order.id).first()
-    : null;
   let valid = Boolean(order && isValidTelegramStarsPreCheckout({
     telegramId: String(query.from!.id),
     expectedTelegramId: order.telegram_id,
@@ -514,20 +510,22 @@ async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env
     orderCurrency: order.currency,
     orderStatus: order.status,
     expiresAt: order.expires_at,
-    invoiceIssued: Boolean(invoiceReady),
+    invoiceIssued: Boolean(order.invoice_url),
     paymentAmount: Number(query.total_amount),
     paymentCurrency: String(query.currency)
   }));
 
   if (order) {
     try {
-      await env.DB.prepare(
+      const inserted = await env.DB.prepare(
         "INSERT OR IGNORE INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES (?, ?, ?, ?)"
       ).bind(query.id, order.id, order.user_id, valid ? 1 : 0).run();
-      const saved = await env.DB.prepare(
-        "SELECT order_id, user_id, approved FROM telegram_star_precheckout_queries WHERE query_id = ?"
-      ).bind(query.id).first<{ order_id: string; user_id: number; approved: number }>();
-      if (!saved || saved.order_id !== order.id || saved.user_id !== order.user_id || saved.approved !== 1) valid = false;
+      if ((inserted.meta?.changes ?? 0) === 0) {
+        const saved = await env.DB.prepare(
+          "SELECT order_id, user_id, approved FROM telegram_star_precheckout_queries WHERE query_id = ?"
+        ).bind(query.id).first<{ order_id: string; user_id: number; approved: number }>();
+        if (!saved || saved.order_id !== order.id || saved.user_id !== order.user_id || saved.approved !== 1) valid = false;
+      }
     } catch {
       valid = false;
     }
