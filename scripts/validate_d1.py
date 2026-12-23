@@ -249,6 +249,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         raise AssertionError("Telegram Stars idempotency keys must be unique to prevent repeated subscription grants")
 
     # Telegram Stars order/payment ledger: enforce one charge and one update per paid order.
+    wallet_before_stars = db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0]
     db.execute(
         """INSERT INTO telegram_star_orders
         (id, user_id, payload, amount, currency, status, expires_at, invoice_url)
@@ -344,7 +345,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     db.execute("RELEASE SAVEPOINT stars_renewal_atomicity")
     new_expiry = db.execute("SELECT expires_at FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-2'").fetchone()[0]
     check(new_expiry > old_expiry, "A manual renewal during an active period must preserve unused days")
-    check(db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 525,
+    check(db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == wallet_before_stars + 500,
           "Each distinct successful Plus purchase must grant 250 Coins once")
     check(db.execute("SELECT COUNT(*) FROM account_coin_ledger WHERE reason = 'plus_monthly_purchase' AND user_id = 1").fetchone()[0] == 2,
           "Each distinct Plus order must have one idempotent Coins ledger entry")
