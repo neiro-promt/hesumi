@@ -15,6 +15,8 @@ Implemented:
 - Account block-list API and Mini App controls; stored blocks are the future mutual exclusion source for random matching and invitations.
 - Allowlisted admin dashboard with account metrics, account listing and audited ban/unban controls.
 - One-active-character-per-account database constraint.
+- Free one-time starter selection: every new Telegram account chooses one of eight characters at Egg stage; the server persists the selection and acquisition history, and retries cannot replace it.
+- Eight-card first-run selection UI with per-character personality, silhouette description, emotion, interaction cue, evolution flavour and distinct idle motion.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
 - Pure, tested daily message allowance logic and a Moscow-time usage-date function; the webhook does not apply the limits until countability rules are finalized.
@@ -27,7 +29,7 @@ Implemented:
 
 Not implemented yet:
 - Message counting, daily cap enforcement and message-to-progress conversion. The exact definition of a countable message and the base progress formula remain unresolved in the Master Spec.
-- Initial character grant/selection policy. No character is automatically assigned.
+- Acquisition methods and prices for the remaining seven characters; no additional grant path is enabled.
 - Wallet initialization and starting Coins. No wallet row or starting balance is invented.
 - Market, item effects, Plus entitlements or payment processing. The evolution endpoint is ready but cannot be used until an account has an owned active character and an initialized wallet.
 - Friends, shared rooms, multiplayer, matchmaking and ELO under the new account model.
@@ -123,8 +125,9 @@ Migrations live in `database/migrations` and are configured in `apps/api/wrangle
 - `0011_account_owned_foundation.sql`: account profiles, account-owned character collection, account wallet/ledger, daily message usage and Telegram update IDs.
 - `0012_telegram_group_memberships.sql`: groups observed for each Telegram account.
 - `0013_account_blocks.sql`: personal account block list.
+- `0014_character_acquisition_history.sql`: extensible account-owned character acquisition provenance, idempotency keys and one-starter-per-account constraint.
 
-Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. Back up any live database before applying schema changes.
+Migrations `0011`–`0014` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. Back up any live database before applying schema changes.
 
 ## Current API
 
@@ -135,6 +138,7 @@ Migrations `0011` and `0012` are additive. No legacy tables or rows are deleted 
 | GET | `/api/account` | Read the authenticated account, known groups, character collection and wallet state |
 | PUT | `/api/account/primary-group` | Select a group already observed for the authenticated account |
 | PUT | `/api/characters/active` | Activate a character already owned by the account |
+| POST | `/api/characters/choose-starter` | Grant one free active Egg-stage starter character exactly once |
 | POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
 | GET | `/api/security/blocks` | List accounts blocked by the current user |
 | POST | `/api/security/block` | Block an existing account by Telegram ID |
@@ -179,11 +183,12 @@ GitHub Actions runs the migration validator, dependency audit, TypeScript checks
 ## Next development milestones
 
 1. Finalize the countable-message definition and base message-to-progress formula before enabling progress awards.
-2. Finalize the initial character grant/selection policy and wallet initialization rules.
-3. Implement message progress, daily limits and Plus entitlement checks.
+2. Finalize the countable-message definition and base message-to-progress formula, then implement message progress and daily limits.
+3. Define account XP/level progression, achievements and tasks where rules remain open.
+4. Define acquisition methods for the remaining seven characters without changing the free starter choice.
 5. Build the account-owned Market, inventory and room systems after item categories/effects are finalized.
 6. Implement friends, rooms and multiplayer; add ELO only after the remaining rating rules are finalized.
-7. Finish pixel-art character sprites, five-stage artwork and scene assets. Current character emoji are temporary UI placeholders, not final approved sprites.
+7. Produce final pixel-art character sprites and five-stage artwork. Current starter cards have distinct descriptions and idle motions, but their emoji artwork remains provisional.
 8. Prepare and verify the zero-cost Cloudflare deployment, then complete BotFather and webhook setup.
 
 Do not claim HESUMI is deployed or launch-ready until the Worker, D1 database, Telegram bot, webhook and production user flows have all been configured and tested.
