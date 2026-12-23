@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -96,6 +97,17 @@ def apply_migrations(db: sqlite3.Connection) -> None:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
     check(not violations, f"Foreign key violations: {violations}")
+
+
+
+def validate_worker_config() -> None:
+    config_path = ROOT / "apps" / "api" / "wrangler.toml"
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    crons = config.get("triggers", {}).get("crons", [])
+    check("17 3 * * *" in crons, "Worker must schedule Telegram update cleanup")
+    database = config.get("d1_databases", [{}])[0]
+    check(database.get("binding") == "DB", "Worker D1 binding must remain DB")
+    check(database.get("migrations_dir") == "../../database/migrations", "Worker must use the repository migration directory")
 
 
 def create_pair(db: sqlite3.Connection, pair_id: str, owner_id: int, pet_id: str, invite_hash: str) -> None:
@@ -350,6 +362,7 @@ def apply_needs_decay(db: sqlite3.Connection, pair_id: str) -> int:
 
 def main() -> None:
     db = sqlite3.connect(":memory:")
+    validate_worker_config()
     apply_migrations(db)
 
     db.execute("INSERT INTO users (id, telegram_id, first_name) VALUES (1, '1001', 'Owner'), (2, '1002', 'Partner'), (3, '1003', 'Other')")
@@ -481,7 +494,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1 SQL integration checks passed: migrations, pairs, care, lazy needs decay, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard, moderation and audit.")
+    print("D1/config checks passed: 12 migrations, account profiles/characters/wallets/daily usage, Telegram group membership/update deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
