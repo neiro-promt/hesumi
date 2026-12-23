@@ -569,3 +569,86 @@ describe("POST /api/characters/evolve", () => {
     expect(fake.calls).toHaveLength(0);
   });
 });
+
+
+describe("PUT /api/characters/active", () => {
+  function makeSelectionDb(character: { id: string; is_active: number } | null) {
+    const batches: number[] = [];
+    return {
+      batches,
+      db: {
+        prepare(query: string) {
+          return {
+            bind(..._values: unknown[]) { return this; },
+            async first<T>() {
+              if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+              if (query.includes("SELECT id FROM users")) return { id: 7 } as T;
+              if (query.includes("SELECT id, is_active FROM account_characters")) return character as T | null;
+              return null;
+            }
+          };
+        },
+        async batch(statements: unknown[]) {
+          batches.push(statements.length);
+          return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }];
+        }
+      }
+    };
+  }
+
+  it("switches the active character only within the authenticated account", async () => {
+    const fake = makeSelectionDb({ id: "char-2", is_active: 0 });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/active", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-2" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ updated: true, activeCharacterId: "char-2" });
+    expect(fake.batches).toEqual([2]);
+  });
+
+  it("does not activate a character outside the account collection", async () => {
+    const fake = makeSelectionDb(null);
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/active", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "someone-elses-character" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(404);
+    expect(fake.batches).toHaveLength(0);
+  });
+
+  it("does not rewrite state when the selected character is already active", async () => {
+    const fake = makeSelectionDb({ id: "char-1", is_active: 1 });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/active", {
+        method: "PUT",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ updated: false, activeCharacterId: "char-1" });
+    expect(fake.batches).toHaveLength(0);
+  });
+});
