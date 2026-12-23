@@ -1,0 +1,17 @@
+name = "hesumi-api-test"
+main = "src/index.ts"
+compatibility_date = "2026-12-22"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hesumi-db-test"
+database_id = "REPLACE_WITH_TEST_D1_DATABASE_ID"
+migrations_dir = "../../database/migrations"
+
+[vars]
+TELEGRAM_API_MODE = "test"
+WEB_APP_ORIGINS = "REPLACE_WITH_TEST_PAGES_ORIGIN"
+
+[triggers]
+crons = ["17 3 * * *"]

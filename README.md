@@ -1,176 +1,230 @@
-# Hesumi
+# HESUMI
 
-Hesumi is a Telegram Mini App social RPG about two people raising one shared companion. The repository is an independent project; it is not a fork of Pet Together.
+HESUMI is a Telegram Mini App social RPG built around individual player accounts, collectible characters, message-based progression, friends, rooms and mini-games.
 
-## Current implementation
+The approved product rules are documented in [`docs/HESUMI_MASTER_SPEC.md`](docs/HESUMI_MASTER_SPEC.md). That document is the source of truth; the legacy pair-based game model is not the HESUMI product model.
 
-- React, TypeScript and Vite client with a Phaser companion scene.
-- Telegram Mini Apps authentication using server-side validation of raw `initData`.
-- HMAC-signed 24-hour API sessions.
-- Cloudflare Worker API and D1 schema.
-- Pair creation, one-time invitation codes, invitation renewal and acceptance.
-- Shared pet care actions (feed, play, rest), XP, coins, server-side cooldown/daily limits and offline needs decay.
-- Daily pair quests with action prerequisites and idempotent shared rewards.
-- Server-side level progression and configurable egg → baby → child → teen → adult stage thresholds.
-- Shared item catalog, coin purchases, inventory, pet equipment and room placement/theme storage.
-- Pair-to-pair friend codes, incoming/outgoing requests and accepted friendships.
-- Automatic pair achievements with one-time XP/coin rewards and a friends-only leaderboard.
-- Server-side admin endpoints for item catalogs, progression rules, quest/achievement tuning, account moderation and audit history.
-- GitHub Actions typecheck, unit tests and production build.
+## Current implementation status
 
-This is an actively developed MVP foundation, not a finished game. Telegram bot configuration and Cloudflare D1 provisioning are intentionally not performed automatically.
+This repository is in an active account-model migration. The current branch adds the first account-owned foundation while preserving all legacy pair tables and data.
+
+Implemented:
+- React + TypeScript + Vite account-first Mini App screen.
+- Telegram Mini App `initData` verification and HMAC-signed 24-hour API sessions.
+- Account-owned D1 schema for profile data, character collection, wallet/ledger, daily message usage, Telegram update deduplication and user blocks.
+- Account block-list API and Mini App controls; stored blocks are the future mutual exclusion source for random matching and invitations.
+- Allowlisted admin dashboard with account metrics, account listing and audited ban/unban controls.
+- One-active-character-per-account database constraint.
+- Free one-time starter selection: every new Telegram account chooses one of eight characters at Egg stage; the server persists the selection and acquisition history, and retries cannot replace it.
+- Eight-card first-run selection UI with per-character personality, original crisp-edge SVG silhouette, emotion, interaction cue, evolution flavour and distinct idle motion.
+- Eight original character sprite designs with stage-aware visual variants across Egg, Baby, Child, Teen and Adult.
+- Individual character greeting interactions in onboarding and the active collection; these are cosmetic and do not change XP, Coins or progress.
+- Approved catalog of eight characters, their traits, five stages and evolution prices.
+- Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
+- Pure, tested Free/Plus usage-scope logic and DST-safe IANA timezone boundary calculation.
+- Telegram webhook message counting for the approved user-message types, restricted to each account's selected primary group; atomic update/message deduplication and capped counter increments.
+- Separate Free account counter (5,000/day) and shared Plus primary-group counter (7,500/day when at least one group member has a valid server-side Plus entitlement).
+- Account timezone persistence, first-run device timezone detection, manual timezone editing, and administrator-verified group timezone settings through Telegram Bot API getChatMember.
+- Server-side Plus entitlement lookup with expiry checks and unique payment/idempotency fields; no client-supplied Plus flag is trusted.
+- One-time Telegram Stars checkout: authenticated 200 XTR invoice, pre-checkout validation, verified successful-payment activation, manual 30-day renewal, payment history and Telegram refund handling.
+- Mini App Plus panel with server-derived status, expiry, payment history, checkout feedback and no automatic renewal.
+- Authenticated `GET /api/account` for account profile, observed groups, character collection and wallet state.
+- Authenticated active-character switching and an evolution control in the account UI.
+- Authenticated `PUT /api/account/primary-group` for selecting a group already observed for that account.
+- Secret-protected Telegram webhook that registers users and group membership, counts eligible messages without storing message content, and atomically updates usage/progress counters.
+- Daily scheduled cleanup of Telegram update IDs older than two days and message deduplication rows older than 30 days.
+- GitHub Actions validation for D1 migrations, TypeScript, Vitest and production build.
+
+Not implemented yet:
+- Message-to-XP/evolution conversion. Message counts update total/pending message counters only; no XP, Coins, ELO or achievements are granted because the base progress formula remains unapproved.
+- Live Telegram Stars end-to-end testing against a real test bot and test D1 database. The checkout is implemented in code, but no real payment has yet been verified; do not sell Plus publicly until this test passes.
+- Acquisition methods and prices for the remaining seven characters; no additional grant path is enabled.
+- Wallet initialization and starting Coins. No wallet row or starting balance is invented.
+- Market and item effects. The evolution endpoint is ready but cannot be used until an account has an owned active character and an initialized wallet.
+- Friends, shared rooms, multiplayer, matchmaking and ELO under the new account model.
+- Production Cloudflare deployment, production D1 migrations and Telegram webhook registration.
+
+The previous pair-based pet API and migrations `0001`–`0010` remain in the repository as legacy code/data. They are not used by the new account-first entry screen and must not be treated as the current HESUMI rules. Do not reinterpret pair-owned pets, Coins or inventory as individual account assets.
+
+## Product rules already approved
+
+- Every player's progress belongs to their Telegram account, not to a group or a pair.
+- Each player selects one primary group; only messages from that group count toward personal progress. The primary group may be changed at any time.
+- Free: 5,000 messages per Telegram account per local day, resetting at 00:00 in the account's saved IANA timezone.
+- Plus: 7,500 messages shared by the primary Telegram group per local day, resetting at 00:00 in the group's administrator-confirmed IANA timezone. Multiple Plus members do not multiply this shared pool.
+- When a group has an active Plus member whose primary group is that group, all countable messages from that primary group use the shared group pool. Otherwise messages use each author's Free account pool.
+- Changing a timezone preserves the currently consumed count and schedules the next reset at the next local midnight; DST 23/25-hour days are handled.
+- Eight characters: kitten, dog, rabbit, dragon, slime, panda, ghost and turtle.
+- Five stages: Egg → Baby → Child → Teen → Adult.
+- Evolution prices: 100, 250, 500 and 1,000 Coins for the four transitions.
+- Only one character is active at a time; the others remain in the account collection.
+- Coins and inventory are account-owned and non-transferable. Match rewards do not grant Coins.
+- The visual direction is 2D Tamagotchi + Pixel Art + Old-School RPG with soft blue, peach pink, matcha green and milk-chocolate colors.
+
+See the Master Spec for all approved game rules and unresolved decisions.
 
 ## Stack
 
-- Frontend: React + TypeScript + Vite + Phaser 3
-- Telegram: `@twa-dev/sdk`
+- Frontend: React + TypeScript + Vite
+- Telegram Mini Apps: `@twa-dev/sdk`
 - API: Cloudflare Workers
 - Database: Cloudflare D1 / SQLite
-- Tests: Vitest
+- Character/game domain: TypeScript
+- Tests: Vitest + in-memory SQLite migration/integration checks
 - CI: GitHub Actions
 
-All dependencies are open-source. The project is developed under a strict $0 budget. Do not enable paid services or automatic paid upgrades.
+The project budget is strictly $0. Do not enable paid services, paid APIs, automatic paid upgrades, paid broadcasts or payment providers without separate approval. Free tiers have quotas; do not describe them as unlimited.
 
 ## Requirements
 
-- Node.js 20+
-- npm
-- A Telegram bot token for real Telegram authentication
-- A Cloudflare account with Workers and D1 free-tier access for a deployed environment
-
-Local UI and API development can be run without deploying anything. The real Telegram auth endpoint requires secrets and a D1 database.
+- Node.js 24 (Wrangler 4 also requires a recent Node 22 release).
+- npm.
+- A Telegram bot token for real Mini App authentication.
+- A Cloudflare account with Workers/D1 free-tier access for a deployed environment.
 
 ## Local development
 
 Install dependencies:
 
-```bash
+```sh
 npm install
+```
+
+Copy the local environment template and fill it only on your machine:
+
+```sh
+cp .dev.vars.example apps/api/.dev.vars
 ```
 
 Run the web client:
 
-```bash
+```sh
 npm run dev
 ```
 
 Run the Worker locally in a second terminal:
 
-```bash
-cp .dev.vars.example apps/api/.dev.vars
-# Fill BOT_TOKEN and SESSION_SECRET only in this ignored local file.
+```sh
 npm run dev:api
 ```
 
-The Vite dev server proxies `/api` to the local Worker. The API uses the D1 binding configured in `apps/api/wrangler.toml`; create a local D1 database and apply migrations before testing database-backed routes.
+The Vite dev server proxies `/api` to the local Worker. The local D1 database must be created and migrations applied before using database-backed endpoints.
 
 ## Environment variables
 
-Worker secrets (never expose them to the browser):
+Keep real values out of Git and out of `VITE_*` browser variables.
 
 - `BOT_TOKEN`: Telegram bot token from BotFather.
-- `SESSION_SECRET`: long random secret used to sign API sessions.
-- `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call admin routes. Keep this as a server-side secret; never expose it to Vite or the browser.
+- `SESSION_SECRET`: at least 32 random bytes for signed API sessions.
+- `TELEGRAM_WEBHOOK_SECRET`: at least 32 random bytes used to validate Telegram's webhook header.
+- `ADMIN_TELEGRAM_IDS` (optional): comma-separated Telegram user IDs allowed to call admin endpoints.
+- `TELEGRAM_API_MODE` (optional): `production` by default; set to `test` only for a bot created in Telegram's dedicated test environment.
+- `SUPPORT_CONTACT` (recommended before public sales): support Telegram username or contact text shown by `/paysupport`.
+- `WEB_APP_ORIGINS`: comma-separated exact HTTPS origins of the deployed Mini App frontend; required for browser CORS when Pages and Worker use different domains.
 
-The browser receives only the signed 24-hour session token after Telegram initData is verified. The Mini App keeps it in tab-scoped `sessionStorage` so reloads do not require a new Telegram handshake; it is cleared when the session is invalid. Do not put bot tokens or session secrets in `VITE_*` variables.
+For deployed Workers, configure secrets interactively with Wrangler after signing into the intended Cloudflare account:
+
+```sh
+npx wrangler secret put BOT_TOKEN --config apps/api/wrangler.toml
+npx wrangler secret put SESSION_SECRET --config apps/api/wrangler.toml
+npx wrangler secret put TELEGRAM_WEBHOOK_SECRET --config apps/api/wrangler.toml
+```
+
+Never commit `.dev.vars`, bot tokens, session secrets or webhook secrets.
 
 ## Database migrations
 
 Migrations live in `database/migrations` and are configured in `apps/api/wrangler.toml`.
 
-1. Create a D1 database using the Cloudflare dashboard or Wrangler.
-2. Replace the placeholder `database_id` in the Worker config with the actual database ID.
-3. Apply migrations locally with Wrangler's local D1 mode.
-4. Apply remote migrations only after reviewing free-tier limits and confirming the account will not incur charges.
+- `0001`–`0010`: legacy pair-owned pet, shared Coins, pair inventory, social and achievements schema.
+- `0011_account_owned_foundation.sql`: account profiles, account-owned character collection, account wallet/ledger, daily message usage and Telegram update IDs.
+- `0012_telegram_group_memberships.sql`: groups observed for each Telegram account.
+- `0013_account_blocks.sql`: personal account block list.
+- `0014_character_acquisition_history.sql`: extensible account-owned character acquisition provenance, idempotency keys and one-starter-per-account constraint.
+- `0015_message_counting_timezones_plus.sql`: account/group timezone settings, current Free/Plus usage states, message deduplication and server-owned Plus subscription records.
+- `0016_telegram_stars_checkout.sql`: one-time Stars orders, pre-checkout approvals and unique payment ledger.
+- `0017_telegram_star_single_use_precheckout.sql`: at most one approved pre-checkout per invoice order.
+- `0017_telegram_star_single_use_precheckout.sql`: only one approved pre-checkout can consume an invoice order.
 
-Current migrations:
+Migrations `0011`–`0017` are additive. No legacy tables or rows are deleted or reinterpreted. The Worker config still contains a placeholder D1 database ID; no production D1 resource has been configured or migrated by this development task. The Telegram webhook endpoint and Bot API admin check are implemented in code but not deployed or registered with Telegram. Back up any live database before applying schema changes.
 
-- `0001_initial.sql`: users, pairs, pair members, pets, wallets, ledger and quests.
-- `0002_pair_invite_expiry.sql`: seven-day invitation expiry.
-- `0003_pet_actions.sql`: idempotent pet-care activity log.
-- `0004_daily_quests.sql`: daily care quests and reward prerequisites.
-- `0005_evolution_stages.sql`: configurable evolution-stage thresholds.
-- `0006_inventory_shop.sql`: item catalog, shared inventory, purchases, equipment and room layout/theme.
-- `0007_pair_social.sql`: hashed friend codes and pair-to-pair friendship requests.
-- `0008_achievements.sql`: achievement criteria, pair unlocks and milestone rewards.
-- `0009_admin_moderation.sql`: account suspension fields and admin audit log.
-- `0010_pet_needs_decay.sql`: timestamp for lazy offline pet needs updates.
-
-## API overview
-
-All pair and pet routes require `Authorization: Bearer <session>`.
+## Current API
 
 | Method | Route | Purpose |
 | --- | --- | --- |
 | GET | `/api/health` | Health check |
-| POST | `/api/auth/telegram` | Verify Telegram initData and issue a session |
-| POST | `/api/pairs` | Create a pending pair and invitation code |
-| POST | `/api/pairs/invite` | Renew a pending pair invitation |
-| POST | `/api/pairs/accept` | Accept an invitation |
-| GET | `/api/pairs/me` | Read the current pair, members, pet and wallet |
-| POST | `/api/pet/care` | Feed, play with or rest the shared pet |
-| GET | `/api/quests` | List daily pair quests and readiness |
-| POST | `/api/quests/complete` | Claim a daily quest reward once per pair and UTC day |
-| GET | `/api/shop` | Read the active catalog and pair ownership |
-| POST | `/api/shop/purchase` | Buy an item with shared coins using an idempotency key |
-| GET | `/api/wardrobe` | Read owned wearable items and equipment |
-| POST | `/api/wardrobe/equip` | Equip an owned clothing/accessory item |
-| POST | `/api/wardrobe/unequip` | Remove an equipped slot item |
-| GET | `/api/room` | Read shared room furniture and theme |
-| POST | `/api/room/place` | Place or reposition owned furniture on the room grid |
-| POST | `/api/room/remove` | Remove a furniture placement |
-| POST | `/api/room/theme` | Set or clear an owned wallpaper/flooring item |
-| GET | `/api/social` | Read friends and pending requests |
-| POST | `/api/social/code` | Generate or rotate a pair friend code |
-| POST | `/api/social/request` | Send a pair-to-pair friend request |
-| POST | `/api/social/respond` | Accept or reject an incoming request |
-| GET | `/api/achievements` | Read achievement progress and unlocked rewards |
-| GET | `/api/leaderboard` | Rank the current pair and accepted friends |
-| GET | `/api/admin/overview` | Admin-only service statistics |
-| GET | `/api/admin/config` | Admin-only evolution, quest and achievement settings |
-| GET/POST | `/api/admin/items` | Read or save catalog items |
-| POST | `/api/admin/evolution-stage` | Change a species evolution threshold |
-| POST | `/api/admin/quest` | Tune quest text, rewards and availability |
-| POST | `/api/admin/achievement` | Tune achievement thresholds and rewards |
-| POST | `/api/admin/users/ban` | Suspend or restore a user account |
-| GET | `/api/admin/audit` | Read recent admin audit events |
+| POST | `/api/auth/telegram` | Verify Telegram initData, create the account profile if needed and issue a session |
+| GET | `/api/account` | Read the authenticated account, known groups, character collection and wallet state |
+| PUT | `/api/account/primary-group` | Select a group already observed for the authenticated account |
+| PUT | `/api/account/timezone` | Save the account's IANA timezone; preserves the current usage count |
+| PUT | `/api/groups/timezone` | Save a group's IANA timezone after Telegram confirms the requester is an administrator |
+| PUT | `/api/characters/active` | Activate a character already owned by the account |
+| POST | `/api/characters/choose-starter` | Grant one free active Egg-stage starter character exactly once |
+| POST | `/api/characters/evolve` | Evolve the authenticated account's active character with an idempotent Coins transaction |
+| POST | `/api/plus/invoice` | Create a one-time 200 XTR / 30-day Plus invoice for the authenticated account |
+| POST | `/api/admin/plus/refund` | Admin-only Telegram Stars refund and local entitlement reconciliation |
+| GET | `/api/security/blocks` | List accounts blocked by the current user |
+| POST | `/api/security/block` | Block an existing account by Telegram ID |
+| POST | `/api/security/unblock` | Remove a block created by the current user |
+| GET | `/api/admin/overview` | Admin-only operational metrics for legacy and account-owned data |
+| GET | `/api/admin/accounts` | Admin-only account list with moderation state |
+| POST | `/api/admin/users/ban` | Admin-only audited ban/unban action |
+| POST | `/api/telegram/webhook` | Validate Telegram webhook secret, register group membership and count eligible messages atomically |
 
-Invitation codes are random, stored only as SHA-256 hashes, and expire after seven days. The plaintext code is returned only when created or renewed.
+The webhook accepts group/supergroup `message` updates, registers real senders, and counts only messages in the sender's selected primary group. It stores no message text, captions, file IDs or media metadata. It deduplicates both update IDs and chat/message IDs. Free uses a 5,000/day account counter; an active server-side Plus entitlement in the group switches all messages in that primary group to one shared 7,500/day counter. Counted messages update total/pending message progress only; no XP/Coins formula is applied.
 
-Pet-care requests require an idempotency UUID. The server enforces a 30-second per-action cooldown and a 20-action daily pair limit. When the pet is next viewed or cared for, elapsed whole hours are applied once: hunger decreases by 4/hour, happiness by 1/hour and energy recovers by 2/hour. XP, coins and pet stats are changed only on the server. Daily quests are shared by both pair members, require the matching care action, and can be claimed only once per pair per UTC day. Shop purchases validate the active pair, catalog price, available balance and ownership on the server; inventory, wallet and ledger updates are idempotent and transactional. Wearable equipment and room decorations must already exist in the shared inventory. Room furniture uses a bounded 10×10 grid with four layers and right-angle rotation. Pair friend codes are random, stored as hashes, and invalidated when rotated; friendship requests are unique per unordered pair. Achievements unlock from server-measured care, quests, friendships and pet levels, and their rewards are granted once. The leaderboard is limited to the current pair and accepted friends. Admin endpoints are disabled unless `ADMIN_TELEGRAM_IDS` is configured, compare against verified Telegram identities, and write audit records. Suspended accounts are denied access to protected APIs.
+Blocking is stored per account. When matchmaking and invitation flows are implemented, either-direction blocks must exclude both accounts from random pairing and mutual invitations. The matchmaking engine is not implemented yet.
 
-## Security notes
+The admin panel appears only for Telegram IDs listed in the server-side `ADMIN_TELEGRAM_IDS` secret. It shows account-owned counts and account moderation state; admin accounts themselves cannot be banned through the moderation endpoint.
 
-- The server validates Telegram's HMAC signature and `auth_date`; client-provided Telegram IDs are never trusted.
-- Sessions are HMAC-signed, expire after 24 hours and are validated on every protected API request.
-- Pair membership is unique per user. Pair-scoped data is loaded through the authenticated user's membership.
-- Pair creation and invite acceptance use D1 batches to keep related writes atomic.
-- Pet rewards are server-authoritative and idempotent; client UI cannot choose reward amounts. Pet level and evolution stage are derived from XP on the server. Current stage thresholds are provisional data values; final character forms and stage artwork remain subject to visual approval.
-- Secrets belong in Worker secret bindings or ignored local `.dev.vars`, never in source control.
+The legacy pair/pet routes remain in `apps/api/src/index.ts` for migration reference but are not part of the current account-first UI. Do not use them as a substitute for account-owned features.
 
-Telegram bots do not have unrestricted access to arbitrary group chat history. Any future group-activity features must use only updates legitimately delivered to the bot and respect Telegram privacy settings.
+## Telegram setup
+
+The owner must perform the following steps after deployment:
+1. Create/configure the bot through BotFather.
+2. Disable BotFather privacy mode if the bot must receive ordinary group messages.
+3. Add the bot to the required groups.
+4. Configure the Worker secrets.
+5. Apply D1 migrations after reviewing the target database and taking a backup.
+6. Register `https://YOUR-WORKER-DOMAIN/api/telegram/webhook` with Telegram's `setWebhook`, using the same webhook secret.
+
+Detailed instructions and current limitations: [`docs/operations/telegram-webhook.md`](docs/operations/telegram-webhook.md).
 
 ## Quality checks
 
-```bash
+```sh
 npm run typecheck
 npm run test
 npm run build
-# or all three:
 npm run check
 python3 scripts/validate_d1.py
 ```
 
-GitHub Actions runs the same check suite on pushes and pull requests.
+GitHub Actions runs the migration validator, dependency audit, TypeScript checks, tests and production build.
 
-## Roadmap
+## Next development milestones
 
-1. Complete pair onboarding and pet-care flow.
-2. Add evolution and progression rules.
-3. Add wardrobe, equipment and room customization.
-4. Add quests, achievements and a balanced economy.
-5. Add social discovery and friendship between pairs.
-6. Add moderation/admin tooling, analytics and abuse prevention.
-7. Polish mobile UX, accessibility and performance.
+1. Approve the base message-to-XP/evolution formula before converting pending message counts into XP or stage progress.
+2. Test the implemented Telegram Stars flow end-to-end with a Telegram test bot and non-production D1 database before public launch.
+3. Define account XP/level progression, achievements and tasks where rules remain open.
+4. Define acquisition methods for the remaining seven characters without changing the free starter choice.
+5. Build the account-owned Market, inventory and room systems after item categories/effects are finalized.
+6. Implement friends, rooms and multiplayer; add ELO only after the remaining rating rules are finalized.
+7. Refine the original eight SVG character sprites into polished pixel-art sprite sheets, richer frame-by-frame stage animations and interactive expression states.
+8. Prepare and verify the zero-cost Cloudflare deployment, then complete BotFather and webhook setup.
 
-Visual decisions that materially change character species, evolution silhouettes, clothing collections, interiors or overall art direction remain subject to the project owner's approval. The item catalog is intentionally unseeded until wearable and furniture artwork is approved.
+Do not claim HESUMI is deployed or launch-ready until the Worker, D1 database, Telegram bot, webhook and production user flows have all been configured and tested.
+
+
+## Message counting and launch checklist
+
+- Counted message payload types and exclusions are specified in docs/architecture/telegram-message-counting.md.
+- Webhook counts only Telegram updates actually delivered after the bot joins; it never imports chat history.
+- Set BotFather Privacy Mode to Disabled (or grant the bot administrator rights), then re-add the bot to the group.
+- Ensure the bot is an administrator when group timezone confirmation is needed, because the Worker verifies the requesting user's status with getChatMember.
+- Configure TELEGRAM_WEBHOOK_SECRET and register the HTTPS Worker URL using Telegram setWebhook with allowed_updates containing both message and pre_checkout_query.
+- Choose the primary group in the Mini App. The group timezone must be confirmed by one of that group's Telegram administrators before a Plus pool can count.
+- User timezone is detected once from the Mini App device; the user can edit the IANA identifier in account settings.
+- Plus becomes active only after a Telegram successful_payment update passes server-side order, account, amount, currency, charge-ID and approved-pre-checkout checks. The code path is implemented but still requires real test-bot verification.
+- Do not apply migrations 0015–0017 to production until a backup and explicit deployment approval exist.

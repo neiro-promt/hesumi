@@ -1,8 +1,20 @@
+import { evaluateEvolution } from "./domain/evolution";
+import { getCharacter } from "./domain/characters";
+import type { CharacterStage } from "./domain/characters";
+import { isCountableTelegramMessage, type TelegramUpdateLike } from "./domain/countable-message";
+import { getMessageUsageScope, getNextLocalMidnight } from "./domain/message-limits";
+import { hasActiveGroupPlusSubscription } from "./domain/plus-entitlement";
+import { PLUS_CURRENCY, PLUS_PERIOD_SECONDS, PLUS_PRICE_STARS, isValidTelegramStarsPayment, isValidTelegramStarsPreCheckout } from "./domain/telegram-stars";
+
 interface Env {
   DB: D1Database;
   BOT_TOKEN: string;
   SESSION_SECRET: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
   ADMIN_TELEGRAM_IDS?: string;
+  TELEGRAM_API_MODE?: string;
+  SUPPORT_CONTACT?: string;
+  WEB_APP_ORIGINS?: string;
 }
 
 type Session = { telegramId: string; expiresAt: number };
@@ -100,11 +112,1017 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
     return json({ error: "Telegram authentication failed" }, 401);
   }
 
-  await env.DB.prepare(
-    "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
-  ).bind(identity.telegramId, identity.firstName, identity.username).run();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
+    ).bind(identity.telegramId, identity.firstName, identity.username),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO account_profiles (user_id) SELECT id FROM users WHERE telegram_id = ?"
+    ).bind(identity.telegramId)
+  ]);
   const token = await issueSession(identity.telegramId, env.SESSION_SECRET);
   return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
+}
+
+async function handleListAccountBlocks(env: Env, session: Session): Promise<Response> {
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const rows = await env.DB.prepare(
+    "SELECT u.telegram_id, u.first_name, u.username, b.created_at FROM account_blocks b JOIN users u ON u.id = b.blocked_user_id WHERE b.blocker_user_id = ? ORDER BY b.created_at DESC, u.telegram_id"
+  ).bind(user.id).all<{
+    telegram_id: string;
+    first_name: string;
+    username: string | null;
+    created_at: string;
+  }>();
+  return json({
+    blocks: rows.results.map((row) => ({
+      telegramId: row.telegram_id,
+      firstName: row.first_name,
+      username: row.username,
+      createdAt: row.created_at
+    }))
+  });
+}
+
+async function handleBlockAccount(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { telegramId?: unknown };
+  try {
+    body = await request.json() as { telegramId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId)) {
+    return json({ error: "Invalid Telegram ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const target = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(body.telegramId).first<{ id: number }>();
+  if (!target) return json({ error: "Account not found" }, 404);
+  if (target.id === user.id) return json({ error: "You cannot block your own account" }, 400);
+
+  const result = await env.DB.prepare(
+    "INSERT OR IGNORE INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (?, ?)"
+  ).bind(user.id, target.id).run();
+  return json({
+    blocked: true,
+    alreadyBlocked: (result.meta?.changes ?? 0) === 0
+  });
+}
+
+async function handleUnblockAccount(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { telegramId?: unknown };
+  try {
+    body = await request.json() as { telegramId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.telegramId !== "string" || !/^\d{1,20}$/.test(body.telegramId)) {
+    return json({ error: "Invalid Telegram ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const target = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(body.telegramId).first<{ id: number }>();
+  if (!target) return json({ error: "Account not found" }, 404);
+  if (target.id === user.id) return json({ error: "You cannot unblock your own account" }, 400);
+
+  const result = await env.DB.prepare(
+    "DELETE FROM account_blocks WHERE blocker_user_id = ? AND blocked_user_id = ?"
+  ).bind(user.id, target.id).run();
+  return json({ unblocked: (result.meta?.changes ?? 0) === 1 });
+}
+
+async function handleChooseStarterCharacter(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { characterId?: unknown };
+  try {
+    body = await request.json() as { characterId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.characterId !== "string" || !getCharacter(body.characterId)) {
+    return json({ error: "Choose one of the eight available HESUMI characters" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const readStarter = () => env.DB.prepare(
+    "SELECT id, character_instance_id, character_id, source, source_reference, acquired_at FROM account_character_acquisitions WHERE user_id = ? AND source = 'starter_selection' LIMIT 1"
+  ).bind(user.id).first<{
+    id: string;
+    character_instance_id: string;
+    character_id: string;
+    source: string;
+    source_reference: string | null;
+    acquired_at: string;
+  }>();
+
+  const respondWithExisting = async (existing: Awaited<ReturnType<typeof readStarter>>) => {
+    if (!existing) return null;
+    if (existing.character_id !== body.characterId) {
+      return json({ error: "Your free starter character has already been selected and cannot be replaced" }, 409);
+    }
+    const character = await env.DB.prepare(
+      "SELECT id, character_id, stage, is_active FROM account_characters WHERE id = ? AND user_id = ?"
+    ).bind(existing.character_instance_id, user.id).first<{
+      id: string; character_id: string; stage: CharacterStage; is_active: number;
+    }>();
+    if (!character) return json({ error: "Starter acquisition history exists but the character record is unavailable" }, 409);
+    return json({
+      selected: true,
+      alreadySelected: true,
+      character: { id: character.id, characterId: character.character_id, stage: character.stage, isActive: character.is_active === 1 },
+      acquisition: { characterId: existing.character_id, source: existing.source, acquiredAt: existing.acquired_at }
+    });
+  };
+
+  const priorStarter = await readStarter();
+  const priorResponse = await respondWithExisting(priorStarter);
+  if (priorResponse) return priorResponse;
+
+  const existingCharacter = await env.DB.prepare(
+    "SELECT id FROM account_characters WHERE user_id = ? LIMIT 1"
+  ).bind(user.id).first<{ id: string }>();
+  if (existingCharacter) {
+    return json({ error: "This account already has a character in its collection; existing ownership will not be replaced" }, 409);
+  }
+
+  const characterInstanceId = crypto.randomUUID();
+  const acquisitionId = crypto.randomUUID();
+  const idempotencyKey = "starter-selection:" + user.id;
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO account_characters (id, user_id, character_id, stage, is_active) SELECT ?, ?, ?, 'egg', 1 WHERE NOT EXISTS (SELECT 1 FROM account_character_acquisitions WHERE user_id = ? AND source = 'starter_selection') AND NOT EXISTS (SELECT 1 FROM account_characters WHERE user_id = ?)"
+      ).bind(characterInstanceId, user.id, body.characterId, user.id, user.id),
+      env.DB.prepare(
+        "INSERT INTO account_character_acquisitions (id, user_id, character_instance_id, character_id, source, source_reference, idempotency_key) SELECT ?, ?, ?, ?, 'starter_selection', NULL, ? WHERE EXISTS (SELECT 1 FROM account_characters WHERE id = ? AND user_id = ? AND character_id = ?) AND NOT EXISTS (SELECT 1 FROM account_character_acquisitions WHERE user_id = ? AND source = 'starter_selection')"
+      ).bind(acquisitionId, user.id, characterInstanceId, body.characterId, idempotencyKey, characterInstanceId, user.id, body.characterId, user.id)
+    ]);
+  } catch {
+    const racedStarter = await readStarter();
+    const racedResponse = await respondWithExisting(racedStarter);
+    if (racedResponse) return racedResponse;
+    const racedCharacter = await env.DB.prepare(
+      "SELECT id FROM account_characters WHERE user_id = ? LIMIT 1"
+    ).bind(user.id).first<{ id: string }>();
+    if (racedCharacter) {
+      return json({ error: "A character already exists in this account; the starter selection was not changed" }, 409);
+    }
+    return json({ error: "Could not safely save the starter character. Please retry." }, 500);
+  }
+
+  if ((results[0] as D1Change)?.meta?.changes !== 1 || (results[1] as D1Change)?.meta?.changes !== 1) {
+    const racedStarter = await readStarter();
+    const racedResponse = await respondWithExisting(racedStarter);
+    if (racedResponse) return racedResponse;
+    return json({ error: "A character already exists in this account or the starter selection could not be completed" }, 409);
+  }
+
+  return json({
+    selected: true,
+    alreadySelected: false,
+    character: { id: characterInstanceId, characterId: body.characterId, stage: "egg", isActive: true },
+    acquisition: { characterId: body.characterId, source: "starter_selection" }
+  }, 201);
+}
+
+async function handleSelectActiveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { characterInstanceId?: unknown };
+  try {
+    body = await request.json() as { characterInstanceId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.characterInstanceId !== "string" || body.characterInstanceId.length < 1 || body.characterInstanceId.length > 64) {
+    return json({ error: "Invalid character instance ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const character = await env.DB.prepare(
+    "SELECT id, is_active FROM account_characters WHERE id = ? AND user_id = ?"
+  ).bind(body.characterInstanceId, user.id).first<{ id: string; is_active: number }>();
+  if (!character) return json({ error: "Character not found in this account's collection" }, 404);
+  if (character.is_active === 1) return json({ updated: false, activeCharacterId: character.id });
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE account_characters SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND is_active = 1"
+    ).bind(user.id),
+    env.DB.prepare(
+      "UPDATE account_characters SET is_active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?"
+    ).bind(character.id, user.id)
+  ]);
+  if ((results[1] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Could not activate this character" }, 500);
+  }
+  return json({ updated: true, activeCharacterId: character.id });
+}
+
+async function handleEvolveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { characterInstanceId?: unknown; idempotencyKey?: unknown };
+  try {
+    body = await request.json() as typeof body;
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.characterInstanceId !== "string" || body.characterInstanceId.length < 1 || body.characterInstanceId.length > 64) {
+    return json({ error: "Invalid character instance ID" }, 400);
+  }
+  if (typeof body.idempotencyKey !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.idempotencyKey)) {
+    return json({ error: "Invalid idempotency key" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const existingTransaction = await env.DB.prepare(
+    "SELECT reason, amount FROM account_coin_ledger WHERE user_id = ? AND idempotency_key = ?"
+  ).bind(user.id, body.idempotencyKey).first<{ reason: string; amount: number }>();
+  if (existingTransaction) {
+    if (!existingTransaction.reason.startsWith("evolution:" + body.characterInstanceId + ":")) {
+      return json({ error: "Idempotency key has already been used for another transaction" }, 409);
+    }
+    const current = await env.DB.prepare(
+      "SELECT c.id, c.character_id, c.stage, c.is_active, w.balance FROM account_characters c LEFT JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ?"
+    ).bind(body.characterInstanceId, user.id).first<{
+      id: string; character_id: string; stage: CharacterStage; is_active: number; balance: number | null;
+    }>();
+    if (!current) return json({ error: "Character not found" }, 404);
+    return json({
+      evolved: true,
+      alreadyProcessed: true,
+      character: { id: current.id, characterId: current.character_id, stage: current.stage, isActive: current.is_active === 1 },
+      wallet: current.balance === null ? null : { balance: current.balance }
+    });
+  }
+
+  const current = await env.DB.prepare(
+    "SELECT c.id, c.character_id, c.stage, w.balance FROM account_characters c LEFT JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ? AND c.is_active = 1"
+  ).bind(body.characterInstanceId, user.id).first<{
+    id: string; character_id: string; stage: CharacterStage; balance: number | null;
+  }>();
+  if (!current) return json({ error: "Active character not found" }, 404);
+  if (current.balance === null) return json({ error: "Coins wallet is not initialized" }, 409);
+
+  const decision = evaluateEvolution(current.stage, current.balance);
+  if (!decision.ok) {
+    if (decision.reason === "insufficient_coins") {
+      return json({
+        error: "Not enough Coins",
+        requiredCoins: decision.requiredCoins,
+        availableCoins: decision.availableCoins
+      }, 409);
+    }
+    if (decision.reason === "adult_stage") return json({ error: "Character is already at the adult stage" }, 409);
+    return json({ error: "Wallet balance is invalid" }, 500);
+  }
+
+  const reason = `evolution:${current.id}:${current.character_id}:${decision.from}:${decision.to}`;
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) SELECT ?, c.user_id, ?, ?, ? FROM account_characters c JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ? AND c.is_active = 1 AND c.stage = ? AND w.balance >= ? AND NOT EXISTS (SELECT 1 FROM account_coin_ledger WHERE idempotency_key = ?)"
+    ).bind(crypto.randomUUID(), -decision.cost, reason, body.idempotencyKey, current.id, user.id, decision.from, decision.cost, body.idempotencyKey),
+    env.DB.prepare(
+      "UPDATE account_coin_wallets SET balance = balance - ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND balance >= ? AND changes() = 1"
+    ).bind(decision.cost, user.id, decision.cost),
+    env.DB.prepare(
+      "UPDATE account_characters SET stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ? AND is_active = 1 AND stage = ? AND changes() = 1"
+    ).bind(decision.to, current.id, user.id, decision.from)
+  ]);
+
+  if ((results[0] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Evolution could not be completed. Refresh the account and try again." }, 409);
+  }
+  if ((results[1] as D1Change)?.meta?.changes !== 1 || (results[2] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Evolution transaction failed; contact support before retrying." }, 500);
+  }
+
+  const updated = await env.DB.prepare(
+    "SELECT c.id, c.character_id, c.stage, c.is_active, w.balance FROM account_characters c JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ?"
+  ).bind(current.id, user.id).first<{
+    id: string; character_id: string; stage: CharacterStage; is_active: number; balance: number;
+  }>();
+  if (!updated) return json({ error: "Evolution committed but state could not be reloaded" }, 500);
+
+  return json({
+    evolved: true,
+    alreadyProcessed: false,
+    character: { id: updated.id, characterId: updated.character_id, stage: updated.stage, isActive: updated.is_active === 1 },
+    wallet: { balance: updated.balance },
+    spentCoins: decision.cost
+  });
+}
+
+
+async function telegramApi<T>(env: Env, method: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
+  if (!env.BOT_TOKEN) throw new Error("Telegram Bot API is not configured");
+  const apiMethodPath = env.TELEGRAM_API_MODE === "test"
+    ? `/bot${env.BOT_TOKEN}/test/${method}`
+    : `/bot${env.BOT_TOKEN}/${method}`;
+  const response = await fetch(`https://api.telegram.org${apiMethodPath}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  const result = await response.json() as { ok?: boolean; result?: T; description?: string };
+  if (!response.ok || !result.ok || result.result === undefined) {
+    throw new Error(result.description || `Telegram API ${method} failed`);
+  }
+  return result.result;
+}
+
+async function handleCreatePlusInvoice(env: Env, session: Session): Promise<Response> {
+  const user = await env.DB.prepare("SELECT id, telegram_id FROM users WHERE telegram_id = ?")
+    .bind(session.telegramId).first<{ id: number; telegram_id: string }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const existing = await env.DB.prepare(
+    "SELECT id, status, expires_at FROM account_plus_subscriptions WHERE user_id = ? AND status = 'active' AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP ORDER BY expires_at DESC LIMIT 1"
+  ).bind(user.id).first<{ id: string; status: string; expires_at: string }>();
+
+  const orderId = crypto.randomUUID();
+  const randomPayload = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const payload = `hesumi_plus_v1:${orderId}:${randomPayload}`;
+  await env.DB.prepare(
+    "INSERT INTO telegram_star_orders (id, user_id, payload, amount, currency, status, expires_at) VALUES (?, ?, ?, 200, 'XTR', 'pending', datetime('now', '+15 minutes'))"
+  ).bind(orderId, user.id, payload).run();
+
+  let invoiceUrl: string;
+  try {
+    invoiceUrl = await telegramApi<string>(env, "createInvoiceLink", {
+      title: "HESUMI Plus — 30 дней",
+      description: "Доступ к функциям HESUMI Plus на 30 дней. Разовая оплата, автоматическое продление отключено.",
+      payload,
+      currency: PLUS_CURRENCY,
+      prices: [{ label: "HESUMI Plus · 30 дней", amount: PLUS_PRICE_STARS }]
+    });
+  } catch {
+    await env.DB.prepare("UPDATE telegram_star_orders SET status = 'failed' WHERE id = ? AND status = 'pending'").bind(orderId).run();
+    return json({ error: "Не удалось создать счёт Telegram Stars. Попробуй позже." }, 502);
+  }
+  await env.DB.prepare("UPDATE telegram_star_orders SET invoice_url = ? WHERE id = ? AND status = 'pending'")
+    .bind(invoiceUrl, orderId).run();
+  return json({ orderId, invoiceUrl, amount: PLUS_PRICE_STARS, currency: "XTR", periodDays: 30, autoRenew: false, alreadyActive: Boolean(existing) }, 201);
+}
+
+async function answerPreCheckout(env: Env, queryId: string, ok: boolean, errorMessage?: string): Promise<void> {
+  await telegramApi<boolean>(env, "answerPreCheckoutQuery", {
+    pre_checkout_query_id: queryId,
+    ok,
+    ...(ok ? {} : { error_message: errorMessage || "Не удалось подтвердить заказ. Создай новый счёт." })
+  }, 5000);
+}
+
+async function handlePreCheckoutUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
+  const query = update.pre_checkout_query as {
+    id?: unknown; from?: { id?: unknown }; currency?: unknown; total_amount?: unknown; invoice_payload?: unknown;
+  } | undefined;
+  if (!query || typeof query.id !== "string" || !Number.isSafeInteger(query.from?.id)
+    || typeof query.invoice_payload !== "string") return json({ ok: true, ignored: true });
+
+  const order = await env.DB.prepare(
+    "SELECT o.id, o.user_id, u.telegram_id, o.amount, o.currency, o.status, o.expires_at, o.invoice_url FROM telegram_star_orders o JOIN users u ON u.id = o.user_id WHERE o.payload = ?"
+  ).bind(query.invoice_payload).first<{
+    id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string; expires_at: string; invoice_url: string | null;
+  }>();
+  let valid = Boolean(order && isValidTelegramStarsPreCheckout({
+    telegramId: String(query.from!.id),
+    expectedTelegramId: order.telegram_id,
+    orderAmount: order.amount,
+    orderCurrency: order.currency,
+    orderStatus: order.status,
+    expiresAt: order.expires_at,
+    invoiceIssued: Boolean(order.invoice_url),
+    paymentAmount: Number(query.total_amount),
+    paymentCurrency: String(query.currency)
+  }));
+
+  if (order) {
+    try {
+      const inserted = await env.DB.prepare(
+        "INSERT OR IGNORE INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES (?, ?, ?, ?)"
+      ).bind(query.id, order.id, order.user_id, valid ? 1 : 0).run();
+      if ((inserted.meta?.changes ?? 0) === 0) {
+        const saved = await env.DB.prepare(
+          "SELECT order_id, user_id, approved FROM telegram_star_precheckout_queries WHERE query_id = ?"
+        ).bind(query.id).first<{ order_id: string; user_id: number; approved: number }>();
+        if (!saved || saved.order_id !== order.id || saved.user_id !== order.user_id || saved.approved !== 1) valid = false;
+      }
+    } catch {
+      valid = false;
+    }
+  }
+
+  try {
+    await answerPreCheckout(env, query.id, valid, "Заказ недействителен или истёк. Создай новый счёт HESUMI Plus.");
+  } catch {
+    return json({ error: "Could not answer Telegram pre-checkout query; Telegram may retry" }, 503);
+  }
+  return json({ ok: true, preCheckoutApproved: valid });
+}
+
+async function handleSuccessfulPaymentUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
+  const message = update.message as {
+    from?: { id?: unknown; is_bot?: unknown };
+    chat?: { type?: unknown };
+    successful_payment?: {
+      currency?: unknown; total_amount?: unknown; invoice_payload?: unknown; telegram_payment_charge_id?: unknown;
+    };
+  } | undefined;
+  const payment = message?.successful_payment;
+  if (!payment) return json({ ok: true, ignored: true });
+  if (message?.chat?.type !== "private" || !Number.isSafeInteger(message.from?.id)
+    || message.from?.is_bot !== false || typeof payment.invoice_payload !== "string"
+    || typeof payment.telegram_payment_charge_id !== "string" || !payment.telegram_payment_charge_id) {
+    return json({ error: "Invalid successful payment update" }, 400);
+  }
+
+  const order = await env.DB.prepare(
+    "SELECT o.id, o.user_id, u.telegram_id, o.amount, o.currency, o.status FROM telegram_star_orders o JOIN users u ON u.id = o.user_id WHERE o.payload = ?"
+  ).bind(payment.invoice_payload).first<{
+    id: string; user_id: number; telegram_id: string; amount: number; currency: string; status: string;
+  }>();
+  const approvedCheckout = order ? await env.DB.prepare(
+    "SELECT 1 AS approved FROM telegram_star_precheckout_queries WHERE order_id = ? AND user_id = ? AND approved = 1"
+  ).bind(order.id, order.user_id).first<{ approved: number }>() : null;
+  if (!order || !isValidTelegramStarsPayment({
+    telegramId: String(message.from!.id),
+    expectedTelegramId: order.telegram_id,
+    orderAmount: order.amount,
+    orderCurrency: order.currency,
+    paymentAmount: Number(payment.total_amount),
+    paymentCurrency: String(payment.currency),
+    payloadMatches: true,
+    chargeId: payment.telegram_payment_charge_id,
+    approvedPreCheckout: Boolean(approvedCheckout)
+  })) {
+    return json({ error: "Payment does not match a valid HESUMI Plus order" }, 400);
+  }
+
+  const paymentId = crypto.randomUUID();
+  const subscriptionId = crypto.randomUUID();
+  const updateId = update.update_id as number;
+  try {
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO telegram_star_payments (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status) SELECT ?, ?, ?, ?, ?, 200, 'XTR', 'paid' WHERE EXISTS (SELECT 1 FROM telegram_star_orders WHERE id = ? AND user_id = ? AND status = 'pending' AND invoice_url IS NOT NULL) AND EXISTS (SELECT 1 FROM telegram_star_precheckout_queries WHERE order_id = ? AND user_id = ? AND approved = 1)"
+      ).bind(paymentId, order.id, order.user_id, payment.telegram_payment_charge_id, updateId, order.id, order.user_id, order.id, order.user_id),
+      env.DB.prepare(
+        "UPDATE telegram_star_orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending' AND changes() = 1"
+      ).bind(order.id),
+      env.DB.prepare(
+        `INSERT INTO account_plus_subscriptions
+          (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+         SELECT ?, ?, 'telegram_stars', 'active', CURRENT_TIMESTAMP,
+           datetime(MAX(unixepoch('now'), COALESCE((
+             SELECT MAX(unixepoch(expires_at)) FROM account_plus_subscriptions
+             WHERE user_id = ? AND status = 'active' AND expires_at > CURRENT_TIMESTAMP
+           ), unixepoch('now'))) + ?, 'unixepoch'),
+           ?, ?
+         WHERE changes() = 1`
+      ).bind(subscriptionId, order.user_id, order.user_id, PLUS_PERIOD_SECONDS, payment.telegram_payment_charge_id, `telegram-stars-order:${order.id}`),
+      env.DB.prepare(
+        "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) SELECT ?, ?, 250, 'plus_monthly_purchase', ? WHERE changes() = 1"
+      ).bind(crypto.randomUUID(), order.user_id, `plus-coins:${order.id}`),
+      env.DB.prepare(
+        "INSERT INTO account_coin_wallets (user_id, balance) SELECT ?, 250 WHERE changes() = 1 ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250, updated_at = CURRENT_TIMESTAMP"
+      ).bind(order.user_id)
+    ]);
+    const inserted = (results[0] as D1Change)?.meta?.changes ?? 0;
+    const subscriptionInserted = (results[2] as D1Change)?.meta?.changes ?? 0;
+    const coinsLedgerInserted = (results[3] as D1Change)?.meta?.changes ?? 0;
+    const walletUpdated = (results[4] as D1Change)?.meta?.changes ?? 0;
+    if (inserted === 0) {
+      const known = await env.DB.prepare("SELECT status FROM telegram_star_payments WHERE telegram_payment_charge_id = ? OR order_id = ?")
+        .bind(payment.telegram_payment_charge_id, order.id).first<{ status: string }>();
+      if (known) return json({ ok: true, duplicate: true, activated: false });
+      return json({ error: "Payment was not applied; retry delivery" }, 503);
+    }
+    if (subscriptionInserted !== 1 || coinsLedgerInserted !== 1 || walletUpdated !== 1) {
+      return json({ error: "Payment recorded but Plus activation or renewal reward failed; manual reconciliation required" }, 500);
+    }
+  } catch {
+    return json({ error: "Payment processing failed; Telegram should retry this update" }, 503);
+  }
+  return json({ ok: true, duplicate: false, activated: true, periodDays: 30 });
+}
+
+async function handleRefundedPaymentUpdate(update: Record<string, unknown>, env: Env): Promise<Response> {
+  const message = update.message as { refunded_payment?: { telegram_payment_charge_id?: unknown } } | undefined;
+  const chargeId = message?.refunded_payment?.telegram_payment_charge_id;
+  if (typeof chargeId !== "string" || !chargeId) return json({ ok: true, ignored: true });
+  const payment = await env.DB.prepare(
+    "SELECT id, user_id FROM telegram_star_payments WHERE telegram_payment_charge_id = ? AND status = 'paid'"
+  ).bind(chargeId).first<{ id: string; user_id: number }>();
+  if (!payment) return json({ ok: true, duplicate: true });
+  try {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE telegram_star_payments SET status = 'refunded', refunded_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'paid'").bind(payment.id),
+      env.DB.prepare("UPDATE account_plus_subscriptions SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = ? AND status = 'active'").bind(chargeId)
+    ]);
+  } catch {
+    return json({ error: "Telegram refund is confirmed but local entitlement reconciliation must be retried" }, 503);
+  }
+  return json({ ok: true, refunded: true });
+}
+
+async function handleAdminRefundStarPayment(request: Request, env: Env): Promise<Response> {
+  let body: { telegramPaymentChargeId?: unknown };
+  try { body = await request.json() as { telegramPaymentChargeId?: unknown }; }
+  catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.telegramPaymentChargeId !== "string" || !body.telegramPaymentChargeId) return json({ error: "Invalid charge ID" }, 400);
+  const payment = await env.DB.prepare(
+    "SELECT p.id, p.user_id, u.telegram_id FROM telegram_star_payments p JOIN users u ON u.id = p.user_id WHERE p.telegram_payment_charge_id = ? AND p.status = 'paid'"
+  ).bind(body.telegramPaymentChargeId).first<{ id: string; user_id: number; telegram_id: string }>();
+  if (!payment) return json({ error: "Paid transaction not found" }, 404);
+  try {
+    await telegramApi<boolean>(env, "refundStarPayment", {
+      user_id: Number(payment.telegram_id),
+      telegram_payment_charge_id: body.telegramPaymentChargeId
+    });
+  } catch {
+    return json({ error: "Telegram refund failed; payment status was not changed" }, 502);
+  }
+  const reconciliation = await handleRefundedPaymentUpdate(
+    { message: { refunded_payment: { telegram_payment_charge_id: body.telegramPaymentChargeId } } },
+    env
+  );
+  if (!reconciliation.ok) {
+    return json({
+      error: "Telegram accepted the refund, but the local payment ledger and Plus entitlement could not be reconciled. Retry after webhook delivery or contact support."
+    }, 503);
+  }
+  return json({ refunded: true });
+}
+
+async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
+  const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET;
+  if (!webhookSecret || webhookSecret.length < 32) {
+    return json({ error: "Telegram webhook is not configured with a sufficiently strong secret" }, 503);
+  }
+  const suppliedSecret = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
+  if (!constantTimeEqual(webhookSecret, suppliedSecret)) return json({ error: "Invalid webhook secret" }, 401);
+
+  const rawBody = await request.text();
+  if (rawBody.length > 262144) return json({ error: "Update payload is too large" }, 413);
+
+  let update: TelegramUpdateLike;
+  try {
+    update = JSON.parse(rawBody) as TelegramUpdateLike;
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (!Number.isSafeInteger(update.update_id) || (update.update_id as number) < 0) {
+    return json({ error: "Invalid Telegram update ID" }, 400);
+  }
+
+  const updateRecord = update as unknown as Record<string, unknown>;
+  if (updateRecord.pre_checkout_query) return handlePreCheckoutUpdate(updateRecord, env);
+  const serviceMessage = update.message as Record<string, unknown> | undefined;
+  if (serviceMessage?.successful_payment) return handleSuccessfulPaymentUpdate(updateRecord, env);
+  if (serviceMessage?.refunded_payment) return handleRefundedPaymentUpdate(updateRecord, env);
+
+  const privateMessage = update.message as {
+    from?: { id?: unknown; is_bot?: unknown };
+    chat?: { id?: unknown; type?: unknown };
+    text?: unknown;
+  } | undefined;
+  if (privateMessage?.chat?.type === "private" && privateMessage.from?.is_bot === false
+    && Number.isSafeInteger(privateMessage.from.id) && Number.isSafeInteger(privateMessage.chat.id)
+    && typeof privateMessage.text === "string"
+    && privateMessage.text.trim().split(/[\s@]/, 1)[0] === "/paysupport") {
+    const supportContact = env.SUPPORT_CONTACT?.trim();
+    const supportText = supportContact
+      ? `Поддержка HESUMI по вопросам оплаты: ${supportContact}. Укажите дату и сумму платежа; не отправляйте коды входа или данные аккаунта.`
+      : "Поддержка HESUMI пока не настроена. Пожалуйста, обратитесь к владельцу бота по вопросам оплаты.";
+    try {
+      await telegramApi<boolean>(env, "sendMessage", {
+        chat_id: privateMessage.chat.id,
+        text: supportText
+      }, 5000);
+    } catch {
+      return json({ error: "Could not deliver payment support instructions" }, 503);
+    }
+    return json({ ok: true, paymentSupport: true });
+  }
+
+  const message = update.message;
+  const sender = message?.from as { id?: unknown; is_bot?: unknown; first_name?: unknown; username?: unknown } | undefined;
+  const chat = message?.chat as { id?: unknown; type?: unknown; title?: unknown } | undefined;
+  if (!sender || sender.is_bot === true || !Number.isSafeInteger(sender.id)
+    || !chat || !Number.isSafeInteger(chat.id)
+    || (chat.type !== "group" && chat.type !== "supergroup")) {
+    return json({ ok: true, ignored: true });
+  }
+
+  const telegramId = String(sender.id);
+  const chatId = String(chat.id);
+  const messageId = message?.message_id;
+  if (!Number.isSafeInteger(messageId) || (messageId as number) < 1) {
+    return json({ ok: true, ignored: true, reason: "message_id_missing" });
+  }
+  const firstName = typeof sender.first_name === "string" && sender.first_name.trim()
+    ? sender.first_name.trim().slice(0, 64) : "Telegram user";
+  const username = typeof sender.username === "string" && sender.username.trim()
+    ? sender.username.trim().slice(0, 32) : null;
+  const chatTitle = typeof chat.title === "string" && chat.title.trim()
+    ? chat.title.trim().slice(0, 255) : null;
+
+  // Register observed human group members and reserve the update ID atomically.
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO users (telegram_id, first_name, username, last_seen_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(telegram_id) DO UPDATE SET first_name = excluded.first_name, username = excluded.username, last_seen_at = CURRENT_TIMESTAMP"
+    ).bind(telegramId, firstName, username),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO account_profiles (user_id) SELECT id FROM users WHERE telegram_id = ?"
+    ).bind(telegramId),
+    env.DB.prepare(
+      "INSERT INTO telegram_group_memberships (user_id, chat_id, chat_title, chat_type) SELECT id, ?, ?, ? FROM users WHERE telegram_id = ? ON CONFLICT(user_id, chat_id) DO UPDATE SET chat_title = excluded.chat_title, chat_type = excluded.chat_type, last_seen_at = CURRENT_TIMESTAMP"
+    ).bind(chatId, chatTitle, chat.type, telegramId)
+  ]);
+  if (!isCountableTelegramMessage(update)) {
+    return json({ ok: true, registered: true, counted: false, reason: "message_type_excluded" });
+  }
+
+  const account = await env.DB.prepare(
+    "SELECT u.id, p.primary_group_id, p.time_zone FROM users u JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
+  ).bind(telegramId).first<{ id: number; primary_group_id: string | null; time_zone: string }>();
+  if (!account || account.primary_group_id !== chatId) {
+    return json({ ok: true, registered: true, counted: false, reason: "not_primary_group" });
+  }
+
+  const nowMs = Date.now();
+  const groupSubscriptions = await env.DB.prepare(
+    "SELECT s.provider, s.status, s.starts_at AS startsAt, s.expires_at AS expiresAt FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active' AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP"
+  ).bind(chatId).all<{ provider: string; status: string; startsAt: string; expiresAt: string }>();
+  const groupHasPlus = hasActiveGroupPlusSubscription(groupSubscriptions.results, nowMs);
+
+  let groupTimeZone: string | null = null;
+  if (groupHasPlus) {
+    const groupSettings = await env.DB.prepare(
+      "SELECT time_zone FROM telegram_group_settings WHERE chat_id = ?"
+    ).bind(chatId).first<{ time_zone: string }>();
+    if (!groupSettings) {
+      return json({ error: "The primary Plus group must have a confirmed timezone before counting can continue" }, 503);
+    }
+    groupTimeZone = groupSettings.time_zone;
+  }
+
+  let scope: "account" | "group";
+  let usageDate: string;
+  let timeZone: string;
+  let resetAt: number;
+  let usageLimit: 5000 | 7500;
+  try {
+    const usageScope = getMessageUsageScope({
+      timestampMs: nowMs,
+      isPlus: groupHasPlus,
+      accountId: String(account.id),
+      accountTimeZone: account.time_zone || "UTC",
+      primaryGroupId: chatId,
+      groupTimeZone
+    });
+    scope = usageScope.kind;
+    usageDate = usageScope.usageDate;
+    usageLimit = usageScope.limit;
+    timeZone = groupHasPlus ? groupTimeZone! : account.time_zone || "UTC";
+    resetAt = getNextLocalMidnight(nowMs, timeZone);
+  } catch {
+    return json({ error: "A valid IANA timezone is required before message counting" }, 503);
+  }
+
+  const eventKey = [update.update_id, chatId, messageId, account.id, scope, usageDate];
+
+  const countStatement = scope === "group"
+    ? env.DB.prepare(
+      `INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms)
+       SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM telegram_group_settings WHERE chat_id = ? AND time_zone = ?)
+         AND EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+           WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+             AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
+       ON CONFLICT(chat_id) DO UPDATE SET
+         usage_date = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE telegram_group_message_usage_state.usage_date END,
+         counted_messages = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 1 ELSE telegram_group_message_usage_state.counted_messages + 1 END,
+         reset_at_ms = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE telegram_group_message_usage_state.reset_at_ms END,
+         time_zone = excluded.time_zone,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 0 ELSE telegram_group_message_usage_state.counted_messages END < 7500`
+    ).bind(chatId, timeZone, usageDate, resetAt, chatId, timeZone, chatId, nowMs, nowMs, nowMs, nowMs)
+    : env.DB.prepare(
+      `INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
+       SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND time_zone = ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         usage_date = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE account_message_usage_state.usage_date END,
+         counted_messages = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 1 ELSE account_message_usage_state.counted_messages + 1 END,
+         reset_at_ms = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE account_message_usage_state.reset_at_ms END,
+         time_zone = excluded.time_zone,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 0 ELSE account_message_usage_state.counted_messages END < 5000`
+    ).bind(account.id, timeZone, usageDate, resetAt, account.id, timeZone, nowMs, nowMs, nowMs, nowMs);
+
+  // Re-check the selected usage scope in the same D1 batch that reserves the update.
+  // This prevents a concurrent primary-group or Plus-entitlement change from consuming
+  // an update ID before the message can be counted under the newly applicable scope.
+  const reserveUpdateStatement = scope === "group"
+    ? env.DB.prepare(
+      `INSERT OR IGNORE INTO telegram_processed_updates (update_id)
+       SELECT ? WHERE EXISTS (
+         SELECT 1 FROM account_profiles
+         WHERE user_id = ? AND primary_group_id = ?
+           AND EXISTS (SELECT 1 FROM telegram_group_settings WHERE chat_id = ? AND time_zone = ?)
+           AND EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+             WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+               AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
+       )`
+    ).bind(update.update_id as number, account.id, chatId, chatId, timeZone, chatId)
+    : env.DB.prepare(
+      `INSERT OR IGNORE INTO telegram_processed_updates (update_id)
+       SELECT ? WHERE EXISTS (
+         SELECT 1 FROM account_profiles
+         WHERE user_id = ? AND primary_group_id = ?
+           AND time_zone = ?
+           AND NOT EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+             WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+               AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
+       )`
+    ).bind(update.update_id as number, account.id, chatId, timeZone, chatId);
+
+  const countResults = await env.DB.batch([
+    reserveUpdateStatement,
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO telegram_counted_messages (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted) SELECT ?, ?, ?, ?, ?, ?, 0 WHERE changes() = 1 AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND primary_group_id = ?)"
+    ).bind(...eventKey, account.id, chatId),
+    countStatement,
+    env.DB.prepare("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1")
+      .bind(update.update_id as number),
+    env.DB.prepare(
+      "UPDATE account_profiles SET total_counted_messages = total_counted_messages + 1, pending_messages = pending_messages + 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND changes() = 1"
+    ).bind(account.id)
+  ]);
+  const updateInserted = (countResults[0] as D1Change)?.meta?.changes ?? 0;
+  const eventInserted = (countResults[1] as D1Change)?.meta?.changes ?? 0;
+  const counterChanged = (countResults[2] as D1Change)?.meta?.changes ?? 0;
+  if (updateInserted === 0) {
+    const alreadyProcessed = await env.DB.prepare(
+      "SELECT 1 AS processed FROM telegram_processed_updates WHERE update_id = ?"
+    ).bind(update.update_id as number).first<{ processed: number }>();
+    if (alreadyProcessed) return json({ ok: true, duplicate: true, registered: true, counted: false });
+    return json({ error: "Message usage scope changed during processing; Telegram should retry this update" }, 503);
+  }
+  return json({
+    ok: true,
+    duplicate: false,
+    registered: true,
+    counted: eventInserted === 1 && counterChanged === 1,
+    scope,
+    limit: usageLimit
+  });
+}
+
+async function handleUpdateAccountTimezone(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { timeZone?: unknown };
+  try { body = await request.json() as { timeZone?: unknown }; }
+  catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.timeZone !== "string" || body.timeZone.length > 64) return json({ error: "Invalid IANA timezone" }, 400);
+
+  const now = Date.now();
+  let resetAt: number;
+  try { resetAt = getNextLocalMidnight(now, body.timeZone); }
+  catch { return json({ error: "Invalid IANA timezone" }, 400); }
+
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?")
+    .bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  await env.DB.batch([
+    env.DB.prepare("UPDATE account_profiles SET time_zone = ?, time_zone_set_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?")
+      .bind(body.timeZone, user.id),
+    env.DB.prepare(
+      "UPDATE account_message_usage_state SET time_zone = ?, reset_at_ms = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
+    ).bind(body.timeZone, resetAt, user.id)
+  ]);
+  return json({ updated: true, timeZone: body.timeZone, resetAt });
+}
+
+async function handleUpdateGroupTimezone(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { chatId?: unknown; timeZone?: unknown };
+  try { body = await request.json() as { chatId?: unknown; timeZone?: unknown }; }
+  catch { return json({ error: "Invalid JSON" }, 400); }
+  if (typeof body.chatId !== "string" || !/^-?\d{1,20}$/.test(body.chatId)
+    || typeof body.timeZone !== "string" || body.timeZone.length > 64) {
+    return json({ error: "Invalid group ID or IANA timezone" }, 400);
+  }
+
+  const now = Date.now();
+  let resetAt: number;
+  try { resetAt = getNextLocalMidnight(now, body.timeZone); }
+  catch { return json({ error: "Invalid IANA timezone" }, 400); }
+
+  if (!env.BOT_TOKEN) return json({ error: "Telegram Bot API is not configured" }, 503);
+  const user = await env.DB.prepare("SELECT id FROM users WHERE telegram_id = ?")
+    .bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+  const membership = await env.DB.prepare(
+    "SELECT 1 AS member FROM telegram_group_memberships WHERE user_id = ? AND chat_id = ?"
+  ).bind(user.id, body.chatId).first<{ member: number }>();
+  if (!membership) return json({ error: "This group has not been observed for your account" }, 404);
+
+  let telegramResult: { ok?: boolean; result?: { status?: string } };
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getChatMember?chat_id=${encodeURIComponent(body.chatId)}&user_id=${encodeURIComponent(session.telegramId)}`);
+    telegramResult = await response.json() as typeof telegramResult;
+  } catch {
+    return json({ error: "Could not verify Telegram group administrator status" }, 503);
+  }
+  if (!telegramResult.ok) return json({ error: "Telegram could not verify administrator status; ensure the bot is an administrator in this group" }, 503);
+  if (telegramResult.result?.status !== "creator" && telegramResult.result?.status !== "administrator") {
+    return json({ error: "Only a Telegram group administrator can change this timezone" }, 403);
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO telegram_group_settings (chat_id, time_zone, time_zone_set_by_user_id, confirmed_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT(chat_id) DO UPDATE SET time_zone = excluded.time_zone, time_zone_set_by_user_id = excluded.time_zone_set_by_user_id, confirmed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP"
+    ).bind(body.chatId, body.timeZone, user.id),
+    env.DB.prepare(
+      "UPDATE telegram_group_message_usage_state SET time_zone = ?, reset_at_ms = ?, updated_at = CURRENT_TIMESTAMP WHERE chat_id = ?"
+    ).bind(body.timeZone, resetAt, body.chatId)
+  ]);
+  return json({ updated: true, chatId: body.chatId, timeZone: body.timeZone, confirmedByTelegramAdmin: true, resetAt });
+}
+
+async function handleSelectPrimaryGroup(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { chatId?: unknown };
+  try {
+    body = await request.json() as { chatId?: unknown };
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.chatId !== "string" || !/^-?\d{1,20}$/.test(body.chatId)) {
+    return json({ error: "Invalid group ID" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const updated = await env.DB.prepare(
+    "UPDATE account_profiles SET primary_group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND EXISTS (SELECT 1 FROM telegram_group_memberships WHERE user_id = ? AND chat_id = ?)"
+  ).bind(body.chatId, user.id, user.id, body.chatId).run();
+  if ((updated.meta?.changes ?? 0) !== 1) {
+    return json({ error: "This group has not been observed for your account yet" }, 404);
+  }
+  return json({ updated: true, primaryGroupId: body.chatId });
+}
+
+async function handleAccountOverview(env: Env, session: Session): Promise<Response> {
+  const account = await env.DB.prepare(
+    "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages, p.time_zone, p.time_zone_set_at FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
+  ).bind(session.telegramId).first<{
+    id: number;
+    telegram_id: string;
+    first_name: string;
+    username: string | null;
+    created_at: string;
+    primary_group_id: string | null;
+    total_counted_messages: number | null;
+    pending_messages: number | null;
+    time_zone: string | null;
+    time_zone_set_at: string | null;
+  }>();
+  if (!account) return json({ error: "User not found" }, 404);
+
+  const [characters, groups, blocks, wallet, acquisitions, plusSubscription, paymentHistory] = await Promise.all([
+    env.DB.prepare(
+      "SELECT id, character_id, stage, is_active, created_at FROM account_characters WHERE user_id = ? ORDER BY created_at, id"
+    ).bind(account.id).all<{
+      id: string;
+      character_id: string;
+      stage: string;
+      is_active: number;
+      created_at: string;
+    }>(),
+    env.DB.prepare(
+      "SELECT m.chat_id, m.chat_title, m.chat_type, m.last_seen_at, gs.time_zone, CASE WHEN p.primary_group_id = m.chat_id THEN 1 ELSE 0 END AS is_primary FROM telegram_group_memberships m JOIN account_profiles p ON p.user_id = m.user_id LEFT JOIN telegram_group_settings gs ON gs.chat_id = m.chat_id WHERE m.user_id = ? ORDER BY m.last_seen_at DESC, m.chat_id"
+    ).bind(account.id).all<{
+      chat_id: string;
+      chat_title: string | null;
+      chat_type: string;
+      last_seen_at: string;
+      time_zone: string | null;
+      is_primary: number;
+    }>(),
+    env.DB.prepare(
+      "SELECT u.telegram_id, u.first_name, u.username, b.created_at FROM account_blocks b JOIN users u ON u.id = b.blocked_user_id WHERE b.blocker_user_id = ? ORDER BY b.created_at DESC, u.telegram_id"
+    ).bind(account.id).all<{
+      telegram_id: string;
+      first_name: string;
+      username: string | null;
+      created_at: string;
+    }>(),
+    env.DB.prepare(
+      "SELECT balance FROM account_coin_wallets WHERE user_id = ?"
+    ).bind(account.id).first<{ balance: number }>(),
+    env.DB.prepare(
+      "SELECT character_instance_id, character_id, source, source_reference, acquired_at FROM account_character_acquisitions WHERE user_id = ? ORDER BY acquired_at, id"
+    ).bind(account.id).all<{
+      character_instance_id: string;
+      character_id: string;
+      source: string;
+      source_reference: string | null;
+      acquired_at: string;
+    }>(),
+    env.DB.prepare(
+      "SELECT status, starts_at, expires_at FROM account_plus_subscriptions WHERE user_id = ? AND status = 'active' AND starts_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP ORDER BY expires_at DESC LIMIT 1"
+    ).bind(account.id).first<{ status: string; starts_at: string; expires_at: string }>(),
+    env.DB.prepare(
+      "SELECT amount, currency, status, created_at, refunded_at FROM telegram_star_payments WHERE user_id = ? ORDER BY created_at DESC LIMIT 10"
+    ).bind(account.id).all<{ amount: number; currency: string; status: string; created_at: string; refunded_at: string | null }>()
+  ]);
+
+  return json({
+    account: {
+      telegramId: account.telegram_id,
+      firstName: account.first_name,
+      username: account.username,
+      createdAt: account.created_at,
+      primaryGroupId: account.primary_group_id,
+      totalCountedMessages: account.total_counted_messages ?? 0,
+      pendingMessages: account.pending_messages ?? 0,
+      timeZone: account.time_zone ?? "UTC",
+      timeZoneConfigured: account.time_zone_set_at !== null
+    },
+    characters: characters.results.map((character) => ({
+      id: character.id,
+      characterId: character.character_id,
+      stage: character.stage,
+      isActive: character.is_active === 1,
+      createdAt: character.created_at
+    })),
+    characterAcquisitions: acquisitions.results.map((acquisition) => ({
+      characterInstanceId: acquisition.character_instance_id,
+      characterId: acquisition.character_id,
+      source: acquisition.source,
+      sourceReference: acquisition.source_reference,
+      acquiredAt: acquisition.acquired_at
+    })),
+    groups: groups.results.map((group) => ({
+      chatId: group.chat_id,
+      title: group.chat_title,
+      type: group.chat_type,
+      lastSeenAt: group.last_seen_at,
+      timeZone: group.time_zone,
+      isPrimary: group.is_primary === 1
+    })),
+    blocks: blocks.results.map((block) => ({
+      telegramId: block.telegram_id,
+      firstName: block.first_name,
+      username: block.username,
+      createdAt: block.created_at
+    })),
+    wallet: wallet ? { balance: wallet.balance } : null,
+    plus: {
+      active: Boolean(plusSubscription),
+      startsAt: plusSubscription?.starts_at ?? null,
+      expiresAt: plusSubscription?.expires_at ?? null,
+      priceStars: PLUS_PRICE_STARS,
+      periodDays: 30,
+      autoRenew: false
+    },
+    plusPayments: paymentHistory.results.map((payment) => ({
+      amount: payment.amount,
+      currency: payment.currency,
+      status: payment.status,
+      createdAt: payment.created_at,
+      refundedAt: payment.refunded_at
+    }))
+  });
 }
 
 async function handleCreatePair(env: Env, session: Session): Promise<Response> {
@@ -528,9 +1546,22 @@ async function handleRespondFriendRequest(request: Request, env: Env, session: S
 
 async function handleAdminOverview(env: Env): Promise<Response> {
   const stats = await env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships"
+    "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users, (SELECT COUNT(*) FROM pairs WHERE status = 'active') AS active_pairs, (SELECT COUNT(*) FROM pairs WHERE status = 'pending') AS pending_pairs, (SELECT COUNT(*) FROM pets) AS pets, (SELECT COALESCE(SUM(balance), 0) FROM wallets) AS coins_in_circulation, (SELECT COUNT(*) FROM pair_friendships WHERE status = 'accepted') AS friendships, (SELECT COUNT(*) FROM account_profiles) AS account_profiles, (SELECT COUNT(*) FROM account_characters) AS account_characters, (SELECT COUNT(*) FROM account_characters WHERE is_active = 1) AS active_account_characters, (SELECT COUNT(*) FROM account_coin_wallets) AS account_wallets, (SELECT COALESCE(SUM(balance), 0) FROM account_coin_wallets) AS account_coins_in_circulation, (SELECT COUNT(*) FROM account_blocks) AS account_blocks, (SELECT COUNT(*) FROM telegram_group_memberships) AS observed_group_memberships, (SELECT COUNT(DISTINCT chat_id) FROM telegram_group_memberships) AS observed_groups, (SELECT COALESCE(SUM(total_counted_messages), 0) FROM account_profiles) AS total_counted_messages"
   ).first<Record<string, number>>();
   return json({ stats });
+}
+
+async function handleAdminAccounts(env: Env): Promise<Response> {
+  const rows = await env.DB.prepare(
+    "SELECT u.telegram_id, u.first_name, u.username, u.is_banned, u.banned_reason, u.created_at, u.last_seen_at, p.primary_group_id, COALESCE(p.total_counted_messages, 0) AS total_counted_messages, COALESCE(p.pending_messages, 0) AS pending_messages, (SELECT c.character_id || ':' || c.stage FROM account_characters c WHERE c.user_id = u.id AND c.is_active = 1 LIMIT 1) AS active_character, (SELECT w.balance FROM account_coin_wallets w WHERE w.user_id = u.id) AS coin_balance, (SELECT COUNT(*) FROM account_blocks b WHERE b.blocker_user_id = u.id) AS blocked_accounts FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id ORDER BY u.created_at DESC LIMIT 100"
+  ).all<{ telegram_id: string }>();
+  const adminIds = new Set((env.ADMIN_TELEGRAM_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+  return json({
+    accounts: rows.results.map((row) => ({
+      ...row,
+      is_admin: adminIds.has(row.telegram_id)
+    }))
+  });
 }
 
 async function handleAdminItems(env: Env): Promise<Response> {
@@ -759,15 +1790,15 @@ async function handleMyPair(env: Env, session: Session): Promise<Response> {
   return json({ pair, members: members.results });
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+async function routeRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/api/health") return json({ service: "hesumi-api", status: "ok" });
+    if (request.method === "POST" && url.pathname === "/api/telegram/webhook") return handleTelegramWebhook(request, env);
     if (request.method === "POST" && url.pathname === "/api/auth/telegram") {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/account/timezone" || url.pathname === "/api/groups/timezone" || url.pathname === "/api/plus/invoice" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/choose-starter" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -778,6 +1809,7 @@ export default {
         const adminIds = env.ADMIN_TELEGRAM_IDS.split(",").map((id) => id.trim()).filter(Boolean);
         if (!adminIds.includes(session.telegramId)) return json({ error: "Admin access required" }, 403);
         if (request.method === "GET" && url.pathname === "/api/admin/overview") return handleAdminOverview(env);
+        if (request.method === "GET" && url.pathname === "/api/admin/accounts") return handleAdminAccounts(env);
         if (request.method === "GET" && url.pathname === "/api/admin/items") return handleAdminItems(env);
         if (request.method === "POST" && url.pathname === "/api/admin/items") return handleAdminSaveItem(request, env, session.telegramId);
         if (request.method === "POST" && url.pathname === "/api/admin/evolution-stage") return handleAdminEvolution(request, env, session.telegramId);
@@ -785,6 +1817,7 @@ export default {
         if (request.method === "POST" && url.pathname === "/api/admin/achievement") return handleAdminAchievement(request, env, session.telegramId);
         if (request.method === "POST" && url.pathname === "/api/admin/users/ban") return handleAdminBan(request, env, session.telegramId);
         if (request.method === "GET" && url.pathname === "/api/admin/audit") return handleAdminAudit(env);
+        if (request.method === "POST" && url.pathname === "/api/admin/plus/refund") return handleAdminRefundStarPayment(request, env);
         if (request.method === "GET" && url.pathname === "/api/admin/config") {
           const [evolution, quests, achievements] = await Promise.all([
             env.DB.prepare("SELECT species, stage, min_level FROM evolution_stages ORDER BY species, min_level").all(),
@@ -795,6 +1828,17 @@ export default {
         }
         return json({ error: "Not found" }, 404);
       }
+      if (request.method === "GET" && url.pathname === "/api/account") return handleAccountOverview(env, session);
+      if (request.method === "GET" && url.pathname === "/api/security/blocks") return handleListAccountBlocks(env, session);
+      if (request.method === "POST" && url.pathname === "/api/security/block") return handleBlockAccount(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/security/unblock") return handleUnblockAccount(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/account/timezone") return handleUpdateAccountTimezone(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/groups/timezone") return handleUpdateGroupTimezone(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/plus/invoice") return handleCreatePlusInvoice(env, session);
+      if (request.method === "POST" && url.pathname === "/api/characters/choose-starter") return handleChooseStarterCharacter(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/characters/active") return handleSelectActiveCharacter(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
@@ -819,5 +1863,44 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/leaderboard") return handleLeaderboard(env, session);
     }
     return json({ error: "Not found" }, 404);
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get("origin");
+    const allowedOrigins = (env.WEB_APP_ORIGINS ?? "")
+      .split(",").map((value) => value.trim()).filter(Boolean);
+    const originAllowed = Boolean(origin && allowedOrigins.includes(origin));
+
+    if (request.method === "OPTIONS") {
+      if (!originAllowed) return new Response(null, { status: 403 });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": origin!,
+          "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+          "access-control-allow-headers": "authorization, content-type",
+          "access-control-max-age": "86400",
+          "vary": "Origin"
+        }
+      });
+    }
+
+    const response = await routeRequest(request, env);
+    if (!originAllowed) return response;
+    const headers = new Headers(response.headers);
+    headers.set("access-control-allow-origin", origin!);
+    headers.set("vary", "Origin");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
+  },
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM telegram_processed_updates WHERE processed_at < datetime('now', '-2 days')"),
+      env.DB.prepare("DELETE FROM telegram_counted_messages WHERE received_at < datetime('now', '-30 days')")
+    ]);
   }
 };

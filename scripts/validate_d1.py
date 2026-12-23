@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -13,14 +14,522 @@ def check(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+
+def evolve_account_character(
+    db: sqlite3.Connection,
+    user_id: int,
+    character_id: str,
+    from_stage: str,
+    to_stage: str,
+    cost: int,
+    idempotency_key: str,
+) -> int:
+    db.execute(
+        """INSERT OR IGNORE INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key)
+        SELECT ?, c.user_id, ?, ?, ? FROM account_characters c
+        JOIN account_coin_wallets w ON w.user_id = c.user_id
+        WHERE c.id = ? AND c.user_id = ? AND c.is_active = 1 AND c.stage = ?
+          AND w.balance >= ?
+          AND NOT EXISTS (SELECT 1 FROM account_coin_ledger WHERE idempotency_key = ?)""",
+        (str(uuid.uuid4()), -cost, f"evolution:{character_id}:{from_stage}:{to_stage}", idempotency_key,
+         character_id, user_id, from_stage, cost, idempotency_key),
+    )
+    inserted = db.execute("SELECT changes()").fetchone()[0]
+    db.execute(
+        """UPDATE account_coin_wallets SET balance = balance - ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND balance >= ? AND changes() = 1""",
+        (cost, user_id, cost),
+    )
+    db.execute(
+        """UPDATE account_characters SET stage = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND user_id = ? AND is_active = 1 AND stage = ? AND changes() = 1""",
+        (to_stage, character_id, user_id, from_stage),
+    )
+    return inserted
+
+
+def validate_account_owned_schema(db: sqlite3.Connection) -> None:
+    db.execute(
+        "INSERT INTO account_profiles (user_id, primary_group_id, total_counted_messages, pending_messages) VALUES (1, '-1001234567890', 120, 35)"
+    )
+    db.execute(
+        "INSERT INTO account_profiles (user_id) VALUES (2)"
+    )
+    check(
+        db.execute("SELECT primary_group_id, total_counted_messages, pending_messages FROM account_profiles WHERE user_id = 1").fetchone()
+        == ("-1001234567890", 120, 35),
+        "Account progress and primary group must be owned by the Telegram account",
+    )
+
+    db.executemany(
+        "INSERT INTO account_characters (id, user_id, character_id, stage, is_active) VALUES (?, ?, ?, ?, ?)",
+        [
+            ("char-1", 1, "kitten", "egg", 1),
+            ("char-2", 1, "dragon", "baby", 0),
+            ("char-3", 2, "dog", "egg", 1),
+        ],
+    )
+    check(
+        db.execute("SELECT COUNT(*) FROM account_characters WHERE user_id = 1").fetchone()[0] == 2,
+        "An account must be able to keep multiple characters in its collection",
+    )
+    check(
+        db.execute("SELECT COUNT(*) FROM account_characters WHERE user_id = 1 AND is_active = 1").fetchone()[0] == 1,
+        "An account may have exactly one active character when one is selected",
+    )
+    try:
+        db.execute(
+            "INSERT INTO account_characters (id, user_id, character_id, is_active) VALUES ('char-4', 1, 'panda', 1)"
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("The schema must prevent two active characters for one account")
+
+    db.execute(
+        """INSERT INTO account_character_acquisitions
+        (id, user_id, character_instance_id, character_id, source, idempotency_key)
+        VALUES ('acq-starter-1', 1, 'char-1', 'kitten', 'starter_selection', 'starter-selection:1')"""
+    )
+    check(
+        db.execute("SELECT character_id, source FROM account_character_acquisitions WHERE user_id = 1").fetchone()
+        == ("kitten", "starter_selection"),
+        "Starter ownership must have a durable account-owned acquisition history record",
+    )
+    try:
+        db.execute(
+            """INSERT INTO account_character_acquisitions
+            (id, user_id, character_instance_id, character_id, source, idempotency_key)
+            VALUES ('acq-starter-duplicate', 1, 'char-2', 'dragon', 'starter_selection', 'starter-selection:1-retry')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("An account must have at most one starter-selection acquisition")
+    try:
+        db.execute(
+            """INSERT INTO account_character_acquisitions
+            (id, user_id, character_instance_id, character_id, source, idempotency_key)
+            VALUES ('acq-idempotency-duplicate', 2, 'char-3', 'dog', 'future_reward', 'starter-selection:1')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Character acquisition idempotency keys must be unique")
+    try:
+        db.execute(
+            """INSERT INTO account_character_acquisitions
+            (id, user_id, character_instance_id, character_id, source, idempotency_key)
+            VALUES ('acq-invalid-user', 99, 'unknown-char', 'ghost', 'future_reward', 'future:invalid-user')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Acquisition history must reference a real account")
+    db.execute(
+        """INSERT INTO account_character_acquisitions
+        (id, user_id, character_instance_id, character_id, source, idempotency_key)
+        VALUES ('acq-future-source', 1, 'char-2', 'dragon', 'future_reward', 'future-reward:1')"""
+    )
+    check(
+        db.execute("SELECT COUNT(*) FROM account_character_acquisitions WHERE user_id = 1").fetchone()[0] == 2,
+        "Acquisition history must support future source types without enabling their grant flows",
+    )
+
+    db.execute("INSERT INTO account_coin_wallets (user_id, balance) VALUES (1, 25)")
+    db.execute(
+        "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) VALUES ('coin-1', 1, 25, 'test_credit', 'test-credit-1')"
+    )
+    try:
+        db.execute("UPDATE account_coin_wallets SET balance = -1 WHERE user_id = 1")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Account Coins balance must never become negative")
+
+    db.execute("UPDATE account_coin_wallets SET balance = 500 WHERE user_id = 1")
+    check(
+        evolve_account_character(db, 1, "char-1", "egg", "baby", 100, "evolution-test-1") == 1,
+        "An active account character should evolve once when the wallet can cover the approved price",
+    )
+    check(
+        db.execute("SELECT stage FROM account_characters WHERE id = 'char-1'").fetchone()[0] == "baby"
+        and db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 400,
+        "Evolution must update the account character stage and deduct the matching Coins amount",
+    )
+    check(
+        evolve_account_character(db, 1, "char-1", "egg", "baby", 100, "evolution-test-1") == 0
+        and db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 400,
+        "An evolution retry must not deduct Coins twice",
+    )
+    db.execute("UPDATE account_coin_wallets SET balance = 99 WHERE user_id = 1")
+    check(
+        evolve_account_character(db, 1, "char-1", "baby", "child", 250, "evolution-test-insufficient") == 0
+        and db.execute("SELECT stage FROM account_characters WHERE id = 'char-1'").fetchone()[0] == "baby"
+        and db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 99,
+        "An insufficient balance must not change the character stage or wallet",
+    )
+    db.execute("UPDATE account_characters SET is_active = 0 WHERE user_id = 1 AND is_active = 1")
+    db.execute("UPDATE account_characters SET is_active = 1 WHERE id = 'char-2' AND user_id = 1")
+    check(
+        db.execute("SELECT id FROM account_characters WHERE user_id = 1 AND is_active = 1").fetchone()[0] == "char-2",
+        "Active character switching must leave exactly the selected account character active",
+    )
+
+    db.execute(
+        "INSERT INTO account_daily_message_usage (user_id, usage_date, counted_messages) VALUES (1, '2026-12-23', 5000)"
+    )
+    check(
+        db.execute("SELECT counted_messages FROM account_daily_message_usage WHERE user_id = 1 AND usage_date = '2026-12-23'").fetchone()[0] == 5000,
+        "Daily message usage must be scoped to an account and a usage date",
+    )
+    db.execute(
+        "INSERT INTO telegram_group_memberships (user_id, chat_id, chat_title, chat_type) VALUES (1, '-1001234567890', 'HESUMI group', 'supergroup')"
+    )
+    check(
+        db.execute("SELECT chat_title, chat_type FROM telegram_group_memberships WHERE user_id = 1 AND chat_id = '-1001234567890'").fetchone()
+        == ("HESUMI group", "supergroup"),
+        "Group membership must be scoped to the Telegram account and chat",
+    )
+    check(
+        db.execute("SELECT time_zone FROM account_profiles WHERE user_id = 1").fetchone()[0] == "UTC",
+        "Account timezone must have a safe UTC default",
+    )
+    db.execute("UPDATE account_profiles SET time_zone = 'Europe/Amsterdam', time_zone_set_at = CURRENT_TIMESTAMP WHERE user_id = 1")
+    check(
+        db.execute("SELECT time_zone FROM account_profiles WHERE user_id = 1").fetchone()[0] == "Europe/Amsterdam",
+        "Account timezone must be stored server-side",
+    )
+
+    db.execute(
+        "INSERT INTO telegram_group_settings (chat_id, time_zone, time_zone_set_by_user_id) VALUES ('-1001234567890', 'Europe/Amsterdam', 1)"
+    )
+    db.execute(
+        "INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms) VALUES (1, 'Europe/Amsterdam', '2026-12-23', 12, 1798066800000)"
+    )
+    db.execute(
+        "INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms) VALUES ('-1001234567890', 'Europe/Amsterdam', '2026-12-23', 12, 1798066800000)"
+    )
+    check(
+        db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 12
+        and db.execute("SELECT counted_messages FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'").fetchone()[0] == 12,
+        "Free and Plus usage state must be stored in distinct account and group scopes",
+    )
+
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        VALUES ('plus-1', 1, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-1', 'stars-invoice-1')"""
+    )
+    try:
+        db.execute(
+            """INSERT INTO account_plus_subscriptions
+            (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+            VALUES ('plus-duplicate', 2, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-1', 'stars-invoice-2')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram Stars payment charge IDs must be unique to prevent duplicate Plus grants")
+    db.execute("UPDATE account_profiles SET primary_group_id = '-1001234567890' WHERE user_id = 2")
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        VALUES ('plus-2', 2, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-2', 'stars-invoice-2')"""
+    )
+    try:
+        db.execute(
+            """INSERT INTO account_plus_subscriptions
+            (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+            VALUES ('plus-idempotency-duplicate', 3, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-3', 'stars-invoice-2')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram Stars idempotency keys must be unique to prevent repeated subscription grants")
+
+    # Telegram Stars order/payment ledger: enforce one charge and one update per paid order.
+    wallet_before_stars = db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0]
+    db.execute(
+        """INSERT INTO telegram_star_orders
+        (id, user_id, payload, amount, currency, status, expires_at, invoice_url)
+        VALUES ('stars-order-1', 1, 'hesumi_plus_v1:order-1:secret', 200, 'XTR', 'pending',
+                datetime('now', '+15 minutes'), 'https://t.me/$test')"""
+    )
+    db.execute(
+        """INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved)
+        VALUES ('precheckout-1', 'stars-order-1', 1, 1)"""
+    )
+    try:
+        db.execute(
+            "INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES ('precheckout-duplicate-order', 'stars-order-1', 1, 1)"
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("A Stars invoice payload must have at most one approved pre-checkout")
+    db.execute("SAVEPOINT stars_payment_atomicity")
+    db.execute(
+        """INSERT OR IGNORE INTO telegram_star_payments
+        (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+        SELECT 'stars-payment-1', id, user_id, 'charge-1', 9001, 200, 'XTR', 'paid'
+        FROM telegram_star_orders WHERE id = 'stars-order-1' AND status = 'pending'
+          AND EXISTS (SELECT 1 FROM telegram_star_precheckout_queries
+                      WHERE order_id = 'stars-order-1' AND user_id = 1 AND approved = 1)"""
+    )
+    db.execute(
+        "UPDATE telegram_star_orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = 'stars-order-1' AND status = 'pending' AND changes() = 1"
+    )
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        SELECT 'plus-stars-1', 1, 'telegram_stars', 'active', CURRENT_TIMESTAMP,
+          datetime(MAX(unixepoch('now'), COALESCE((
+            SELECT MAX(unixepoch(expires_at)) FROM account_plus_subscriptions
+            WHERE user_id = 1 AND status = 'active' AND expires_at > CURRENT_TIMESTAMP
+          ), unixepoch('now'))) + 2592000, 'unixepoch'),
+          'charge-1', 'telegram-stars-order:stars-order-1'
+        WHERE changes() = 1"""
+    )
+    db.execute(
+        """INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key)
+        SELECT 'plus-coins-1', 1, 250, 'plus_monthly_purchase', 'plus-coins:stars-order-1'
+        WHERE changes() = 1"""
+    )
+    db.execute(
+        """INSERT INTO account_coin_wallets (user_id, balance)
+        SELECT 1, 250 WHERE changes() = 1
+        ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250"""
+    )
+    db.execute("RELEASE SAVEPOINT stars_payment_atomicity")
+    db.commit()
+    check(db.execute("SELECT status FROM telegram_star_orders WHERE id = 'stars-order-1'").fetchone()[0] == "paid",
+          "A confirmed Stars order must be marked paid")
+    check(db.execute("SELECT COUNT(*) FROM telegram_star_payments WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == 1,
+          "Telegram charge IDs must be unique")
+    check(db.execute("SELECT COUNT(*) FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == 1,
+          "A successful charge must create exactly one Plus entitlement")
+    check(db.execute("SELECT amount FROM account_coin_ledger WHERE idempotency_key = 'plus-coins:stars-order-1'").fetchone()[0] == 250,
+          "A Plus purchase must grant its approved one-time renewal reward once")
+    # A second manual payment during an active period extends from the old expiry.
+    old_expiry = db.execute("SELECT expires_at FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0]
+    db.execute(
+        """INSERT INTO telegram_star_orders
+        (id, user_id, payload, amount, currency, status, expires_at, invoice_url)
+        VALUES ('stars-order-2', 1, 'hesumi_plus_v1:order-2:secret', 200, 'XTR', 'pending',
+                datetime('now', '+15 minutes'), 'https://t.me/$test')"""
+    )
+    db.execute(
+        "INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved) VALUES ('precheckout-2', 'stars-order-2', 1, 1)"
+    )
+    db.execute("SAVEPOINT stars_renewal_atomicity")
+    db.execute(
+        """INSERT OR IGNORE INTO telegram_star_payments
+        (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+        SELECT 'stars-payment-2', id, user_id, 'charge-2', 9002, 200, 'XTR', 'paid'
+        FROM telegram_star_orders WHERE id = 'stars-order-2' AND status = 'pending'
+          AND EXISTS (SELECT 1 FROM telegram_star_precheckout_queries WHERE order_id = 'stars-order-2' AND approved = 1)"""
+    )
+    db.execute(
+        "UPDATE telegram_star_orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP WHERE id = 'stars-order-2' AND status = 'pending' AND changes() = 1"
+    )
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        SELECT 'plus-stars-2', 1, 'telegram_stars', 'active', CURRENT_TIMESTAMP,
+          datetime(MAX(unixepoch('now'), COALESCE((
+            SELECT MAX(unixepoch(expires_at)) FROM account_plus_subscriptions
+            WHERE user_id = 1 AND status = 'active' AND expires_at > CURRENT_TIMESTAMP
+          ), unixepoch('now'))) + 2592000, 'unixepoch'),
+          'charge-2', 'telegram-stars-order:stars-order-2'
+        WHERE changes() = 1"""
+    )
+    db.execute(
+        "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) SELECT 'plus-coins-2', 1, 250, 'plus_monthly_purchase', 'plus-coins:stars-order-2' WHERE changes() = 1"
+    )
+    db.execute(
+        "INSERT INTO account_coin_wallets (user_id, balance) SELECT 1, 250 WHERE changes() = 1 ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250"
+    )
+    db.execute("RELEASE SAVEPOINT stars_renewal_atomicity")
+    new_expiry = db.execute("SELECT expires_at FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-2'").fetchone()[0]
+    check(new_expiry > old_expiry, "A manual renewal during an active period must preserve unused days")
+    check(db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == wallet_before_stars + 500,
+          "Each distinct successful Plus purchase must grant 250 Coins once")
+    check(db.execute("SELECT COUNT(*) FROM account_coin_ledger WHERE reason = 'plus_monthly_purchase' AND user_id = 1").fetchone()[0] == 2,
+          "Each distinct Plus order must have one idempotent Coins ledger entry")
+
+    # A refund revokes only the entitlement purchased by that charge.
+    db.execute(
+        "UPDATE telegram_star_payments SET status = 'refunded', refunded_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = 'charge-1' AND status = 'paid'"
+    )
+    db.execute(
+        "UPDATE account_plus_subscriptions SET status = 'revoked', updated_at = CURRENT_TIMESTAMP WHERE telegram_payment_charge_id = 'charge-1' AND status = 'active'"
+    )
+    check(db.execute("SELECT status FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == "revoked",
+          "A refunded Stars payment must revoke its matching Plus period")
+    check(db.execute("SELECT status FROM account_plus_subscriptions WHERE telegram_payment_charge_id = 'charge-2'").fetchone()[0] == "active",
+          "Refunding an older charge must not revoke a later separately paid period")
+    check(db.execute("SELECT status FROM telegram_star_payments WHERE telegram_payment_charge_id = 'charge-1'").fetchone()[0] == "refunded",
+          "Refund history must remain in the payment ledger")
+
+    try:
+        db.execute(
+            """INSERT INTO telegram_star_payments
+            (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+            VALUES ('stars-payment-duplicate', 'stars-order-1', 1, 'charge-1', 9002, 200, 'XTR', 'paid')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("A Telegram Stars charge cannot be reused")
+    try:
+        db.execute(
+            """INSERT INTO telegram_star_payments
+            (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
+            VALUES ('stars-payment-duplicate-update', 'stars-order-1', 1, 'charge-2', 9001, 200, 'XTR', 'paid')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("A Telegram payment update ID cannot be reused")
+    try:
+        db.execute(
+            """INSERT INTO telegram_star_orders
+            (id, user_id, payload, amount, currency, status, expires_at)
+            VALUES ('stars-order-bad-price', 1, 'bad-price', 199, 'XTR', 'pending', datetime('now', '+15 minutes'))"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram Stars Plus orders must have the fixed 200 XTR price")
+
+    # Exercise the same conditional UPSERT pattern used by the Worker. SQLite serializes
+    # these statements in D1 batches; a repeated update/message cannot consume the counter twice.
+    account_counter_sql = """INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
+      SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+        AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND time_zone = ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        usage_date = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE account_message_usage_state.usage_date END,
+        counted_messages = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 1 ELSE account_message_usage_state.counted_messages + 1 END,
+        reset_at_ms = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE account_message_usage_state.reset_at_ms END,
+        time_zone = excluded.time_zone, updated_at = CURRENT_TIMESTAMP
+      WHERE CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 0 ELSE account_message_usage_state.counted_messages END < 5000"""
+    # Reset the seed state to verify the exact 5,000-message cap.
+    db.execute("DELETE FROM account_message_usage_state WHERE user_id = 1")
+    db.execute("UPDATE account_profiles SET total_counted_messages = 0, pending_messages = 0 WHERE user_id = 1")
+    now_ms, reset_at = 1000, 9999999999999
+    for message_number in range(5001):
+        update_id = 700000 + message_number
+        message_id = 20000 + message_number
+        db.execute("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)", (update_id,))
+        db.execute(
+            """INSERT OR IGNORE INTO telegram_counted_messages
+            (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
+            SELECT ?, '-1001234567890', ?, 1, 'account', '2026-12-23', 0 WHERE changes() = 1""",
+            (update_id, message_id),
+        )
+        db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, 1, "Europe/Amsterdam", now_ms, now_ms, now_ms, now_ms))
+        db.execute("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1", (update_id,))
+        db.execute(
+            "UPDATE account_profiles SET total_counted_messages = total_counted_messages + 1, pending_messages = pending_messages + 1 WHERE user_id = 1 AND changes() = 1"
+        )
+    check(
+        db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 5000,
+        "Free counter must stop exactly at 5,000 without exceeding the cap",
+    )
+    check(
+        db.execute("SELECT total_counted_messages, pending_messages FROM account_profiles WHERE user_id = 1").fetchone() == (5000, 5000),
+        "Only messages accepted by the Free counter may increase account progress totals",
+    )
+
+    # Repeated Telegram update IDs and duplicate chat/message IDs must be harmless.
+    db.execute("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (700000)")
+    db.execute(
+        """INSERT OR IGNORE INTO telegram_counted_messages
+        (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
+        SELECT 900001, '-1001234567890', 20000, 1, 'account', '2026-12-23', 0 WHERE changes() = 1"""
+    )
+    db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, 1, "Europe/Amsterdam", now_ms, now_ms, now_ms, now_ms))
+    check(
+        db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 5000,
+        "Duplicate update/message delivery must not increase the daily counter",
+    )
+
+    db.execute("DELETE FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'")
+    group_counter_sql = """INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms)
+      SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+        AND EXISTS (SELECT 1 FROM telegram_group_settings WHERE chat_id = ? AND time_zone = ?)
+        AND EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+          WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+            AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
+      ON CONFLICT(chat_id) DO UPDATE SET
+        usage_date = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE telegram_group_message_usage_state.usage_date END,
+        counted_messages = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 1 ELSE telegram_group_message_usage_state.counted_messages + 1 END,
+        reset_at_ms = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE telegram_group_message_usage_state.reset_at_ms END,
+        time_zone = excluded.time_zone, updated_at = CURRENT_TIMESTAMP
+      WHERE CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 0 ELSE telegram_group_message_usage_state.counted_messages END < 7500"""
+    for message_number in range(7501):
+        update_id = 800000 + message_number
+        message_id = 40000 + message_number
+        db.execute("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)", (update_id,))
+        db.execute(
+            """INSERT OR IGNORE INTO telegram_counted_messages
+            (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
+            SELECT ?, '-1001234567890', ?, 1, 'group', '2026-12-23', 0 WHERE changes() = 1""",
+            (update_id, message_id),
+        )
+        db.execute(group_counter_sql, ("-1001234567890", "Europe/Amsterdam", "2026-12-23", reset_at, "-1001234567890", "Europe/Amsterdam", "-1001234567890", now_ms, now_ms, now_ms, now_ms))
+        db.execute("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1", (update_id,))
+    check(
+        db.execute("SELECT counted_messages FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'").fetchone()[0] == 7500,
+        "The Plus group counter must stop at 7,500 regardless of how many Plus accounts exist",
+    )
+
+    db.execute("INSERT INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (1, 2)")
+    check(
+        db.execute(
+            "SELECT COUNT(*) FROM account_blocks WHERE (blocker_user_id = 1 AND blocked_user_id = 2) OR (blocker_user_id = 2 AND blocked_user_id = 1)"
+        ).fetchone()[0] == 1,
+        "An account block must exclude the two accounts from mutual matching",
+    )
+    try:
+        db.execute("INSERT INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (1, 1)")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("An account must not block itself")
+    db.execute("DELETE FROM account_blocks WHERE blocker_user_id = 1 AND blocked_user_id = 2")
+    check(db.execute("SELECT COUNT(*) FROM account_blocks").fetchone()[0] == 0, "An account must be able to remove its own block")
+    db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
+    try:
+        db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram update IDs must be unique for idempotent processing")
+
+    check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Account-owned schema must preserve foreign-key integrity")
+
+
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 10, f"Expected 10 migrations, found {len(migrations)}")
+    check(len(migrations) == 17, f"Expected 17 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
     check(not violations, f"Foreign key violations: {violations}")
+
+
+
+def validate_worker_config() -> None:
+    config_path = ROOT / "apps" / "api" / "wrangler.toml"
+    config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    crons = config.get("triggers", {}).get("crons", [])
+    check("17 3 * * *" in crons, "Worker must schedule Telegram update cleanup")
+    database = config.get("d1_databases", [{}])[0]
+    check(database.get("binding") == "DB", "Worker D1 binding must remain DB")
+    check(database.get("migrations_dir") == "../../database/migrations", "Worker must use the repository migration directory")
 
 
 def create_pair(db: sqlite3.Connection, pair_id: str, owner_id: int, pet_id: str, invite_hash: str) -> None:
@@ -275,9 +784,11 @@ def apply_needs_decay(db: sqlite3.Connection, pair_id: str) -> int:
 
 def main() -> None:
     db = sqlite3.connect(":memory:")
+    validate_worker_config()
     apply_migrations(db)
 
     db.execute("INSERT INTO users (id, telegram_id, first_name) VALUES (1, '1001', 'Owner'), (2, '1002', 'Partner'), (3, '1003', 'Other')")
+    validate_account_owned_schema(db)
     pair_id = str(uuid.uuid4())
     create_pair(db, pair_id, 1, str(uuid.uuid4()), "invite-hash")
     db.execute("UPDATE pets SET xp = 97, hunger = 50, happiness = 80, energy = 20, last_needs_update_at = datetime('now', '-3 hours') WHERE pair_id = ?", (pair_id,))
@@ -405,7 +916,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1 SQL integration checks passed: migrations, pairs, care, lazy needs decay, quests, evolution, shop, wardrobe, rooms, social, achievements, leaderboard, moderation and audit.")
+    print("D1/config checks passed: 17 migrations, account profiles/timezones/characters/acquisition history/wallets, Free 5,000 and shared Plus 7,500 counter caps, subscription idempotency, Telegram update/message deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
