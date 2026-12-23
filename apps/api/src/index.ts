@@ -682,7 +682,7 @@ async function handleSelectPrimaryGroup(request: Request, env: Env, session: Ses
 
 async function handleAccountOverview(env: Env, session: Session): Promise<Response> {
   const account = await env.DB.prepare(
-    "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
+    "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages, p.time_zone FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
   ).bind(session.telegramId).first<{
     id: number;
     telegram_id: string;
@@ -692,6 +692,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
     primary_group_id: string | null;
     total_counted_messages: number | null;
     pending_messages: number | null;
+    time_zone: string | null;
   }>();
   if (!account) return json({ error: "User not found" }, 404);
 
@@ -706,12 +707,13 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       created_at: string;
     }>(),
     env.DB.prepare(
-      "SELECT m.chat_id, m.chat_title, m.chat_type, m.last_seen_at, CASE WHEN p.primary_group_id = m.chat_id THEN 1 ELSE 0 END AS is_primary FROM telegram_group_memberships m JOIN account_profiles p ON p.user_id = m.user_id WHERE m.user_id = ? ORDER BY m.last_seen_at DESC, m.chat_id"
+      "SELECT m.chat_id, m.chat_title, m.chat_type, m.last_seen_at, gs.time_zone, CASE WHEN p.primary_group_id = m.chat_id THEN 1 ELSE 0 END AS is_primary FROM telegram_group_memberships m JOIN account_profiles p ON p.user_id = m.user_id LEFT JOIN telegram_group_settings gs ON gs.chat_id = m.chat_id WHERE m.user_id = ? ORDER BY m.last_seen_at DESC, m.chat_id"
     ).bind(account.id).all<{
       chat_id: string;
       chat_title: string | null;
       chat_type: string;
       last_seen_at: string;
+      time_zone: string | null;
       is_primary: number;
     }>(),
     env.DB.prepare(
@@ -744,7 +746,8 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       createdAt: account.created_at,
       primaryGroupId: account.primary_group_id,
       totalCountedMessages: account.total_counted_messages ?? 0,
-      pendingMessages: account.pending_messages ?? 0
+      pendingMessages: account.pending_messages ?? 0,
+      timeZone: account.time_zone ?? "UTC"
     },
     characters: characters.results.map((character) => ({
       id: character.id,
@@ -765,6 +768,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       title: group.chat_title,
       type: group.chat_type,
       lastSeenAt: group.last_seen_at,
+      timeZone: group.time_zone,
       isPrimary: group.is_primary === 1
     })),
     blocks: blocks.results.map((block) => ({
@@ -1451,7 +1455,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/choose-starter" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/security/blocks" || url.pathname === "/api/security/block" || url.pathname === "/api/security/unblock" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/account/timezone" || url.pathname === "/api/groups/timezone" || url.pathname === "/api/characters/active" || url.pathname === "/api/characters/choose-starter" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -1485,6 +1489,8 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/security/block") return handleBlockAccount(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/security/unblock") return handleUnblockAccount(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/account/timezone") return handleUpdateAccountTimezone(request, env, session);
+      if (request.method === "PUT" && url.pathname === "/api/groups/timezone") return handleUpdateGroupTimezone(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/choose-starter") return handleChooseStarterCharacter(request, env, session);
       if (request.method === "PUT" && url.pathname === "/api/characters/active") return handleSelectActiveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
@@ -1514,8 +1520,9 @@ export default {
     return json({ error: "Not found" }, 404);
   },
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    await env.DB.prepare(
-      "DELETE FROM telegram_processed_updates WHERE processed_at < datetime('now', '-2 days')"
-    ).run();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM telegram_processed_updates WHERE processed_at < datetime('now', '-2 days')"),
+      env.DB.prepare("DELETE FROM telegram_counted_messages WHERE received_at < datetime('now', '-30 days')")
+    ]);
   }
 };
