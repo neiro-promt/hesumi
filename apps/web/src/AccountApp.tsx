@@ -153,8 +153,6 @@ export default function AccountApp() {
       else if (mounted) setMessage("Открой HESUMI внутри Telegram, чтобы войти в свой аккаунт.");
     };
 
-    WebApp.ready();
-    WebApp.expand();
     void bootstrap();
     return () => { mounted = false; };
   }, [authenticate, loadAccount]);
