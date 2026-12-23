@@ -941,8 +941,14 @@ async function handleAdminOverview(env: Env): Promise<Response> {
 async function handleAdminAccounts(env: Env): Promise<Response> {
   const rows = await env.DB.prepare(
     "SELECT u.telegram_id, u.first_name, u.username, u.is_banned, u.banned_reason, u.created_at, u.last_seen_at, p.primary_group_id, COALESCE(p.total_counted_messages, 0) AS total_counted_messages, COALESCE(p.pending_messages, 0) AS pending_messages, (SELECT c.character_id || ':' || c.stage FROM account_characters c WHERE c.user_id = u.id AND c.is_active = 1 LIMIT 1) AS active_character, (SELECT w.balance FROM account_coin_wallets w WHERE w.user_id = u.id) AS coin_balance, (SELECT COUNT(*) FROM account_blocks b WHERE b.blocker_user_id = u.id) AS blocked_accounts FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id ORDER BY u.created_at DESC LIMIT 100"
-  ).all();
-  return json({ accounts: rows.results });
+  ).all<{ telegram_id: string }>();
+  const adminIds = new Set((env.ADMIN_TELEGRAM_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+  return json({
+    accounts: rows.results.map((row) => ({
+      ...row,
+      is_admin: adminIds.has(row.telegram_id)
+    }))
+  });
 }
 
 async function handleAdminItems(env: Env): Promise<Response> {
