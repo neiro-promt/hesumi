@@ -18,6 +18,7 @@ Implemented:
 - Free one-time starter selection: every new Telegram account chooses one of eight characters at Egg stage; the server persists the selection and acquisition history, and retries cannot replace it.
 - Eight-card first-run selection UI with per-character personality, original crisp-edge SVG silhouette, emotion, interaction cue, evolution flavour and distinct idle motion.
 - Eight original character sprite designs with stage-aware visual variants across Egg, Baby, Child, Teen and Adult.
+- Individual character greeting interactions in onboarding and the active collection; these are cosmetic and do not change XP, Coins or progress.
 - Approved catalog of eight characters, their traits, five stages and evolution prices.
 - Pure, tested evolution decision logic and an idempotent account-owned evolution endpoint that atomically deducts approved Coins prices.
 - Pure, tested daily message allowance logic and a Moscow-time usage-date function; the webhook does not apply the limits until countability rules are finalized.
