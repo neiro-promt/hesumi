@@ -1071,6 +1071,7 @@ describe("POST /api/characters/choose-starter", () => {
     users?: Record<string, number>;
     characters?: StarterCharacter[];
     acquisitions?: Acquisition[];
+    failBatch?: boolean;
   } = {}) {
     const users = options.users ?? { "123456789": 7, "987654321": 8 };
     const characters = [...(options.characters ?? [])];
@@ -1124,6 +1125,7 @@ describe("POST /api/characters/choose-starter", () => {
       },
       async batch(statements: Array<{ query: string; values: unknown[] }>) {
         batchCalls += 1;
+        if (options.failBatch) throw new Error("D1 write unavailable");
         const characterInsert = statements[0];
         const historyInsert = statements[1];
         const [characterId, userId, characterType] = characterInsert.values as [string, number, string];
@@ -1279,6 +1281,15 @@ describe("POST /api/characters/choose-starter", () => {
 
     expect(response.status).toBe(401);
     expect(fake.batchCalls).toBe(0);
+  });
+
+  it("reports a server failure when the atomic starter grant cannot be written", async () => {
+    const fake = makeStarterDb({ failBatch: true });
+    const response = await requestStarter("123456789", "kitten", fake);
+
+    expect(response.status).toBe(500);
+    expect(fake.characters).toHaveLength(0);
+    expect(fake.acquisitions).toHaveLength(0);
   });
 
   it("allows every approved character as a starter choice", async () => {
