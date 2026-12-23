@@ -235,6 +235,7 @@ describe("POST /api/telegram/webhook", () => {
     plus?: boolean;
     expiredPlus?: boolean;
     groupTimeZone?: string | null;
+    processedUpdateExists?: boolean;
   }) {
     const calls: Array<{ query: string; values: unknown[] }> = [];
     let batchNumber = 0;
@@ -256,6 +257,9 @@ describe("POST /api/telegram/webhook", () => {
               }
               if (query.includes("FROM telegram_group_settings")) {
                 return options?.groupTimeZone ? { time_zone: options.groupTimeZone } as T : null;
+              }
+              if (query.includes("SELECT 1 AS processed FROM telegram_processed_updates")) {
+                return options?.processedUpdateExists ? { processed: 1 } as T : null;
               }
               return null;
             },
@@ -328,7 +332,7 @@ describe("POST /api/telegram/webhook", () => {
   });
 
   it("reports duplicate update IDs without counting message content", async () => {
-    const fake = makeWebhookDb({ firstInsertChanges: 0 });
+    const fake = makeWebhookDb({ firstInsertChanges: 0, processedUpdateExists: true });
     const env = {
       DB: fake.db,
       TELEGRAM_WEBHOOK_SECRET: webhookSecret
@@ -345,6 +349,18 @@ describe("POST /api/telegram/webhook", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true, duplicate: true, registered: true, counted: false });
+  });
+
+  it("asks Telegram to retry when the Plus scope changes before the atomic reservation", async () => {
+    const fake = makeWebhookDb({ plus: true, groupTimeZone: "Europe/Amsterdam", firstInsertChanges: 0 });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: 987654328 })
+    }), env);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining("scope changed") });
   });
 
   it("uses one shared group counter when at least one group member has active server-side Plus", async () => {
