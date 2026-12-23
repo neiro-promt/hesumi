@@ -585,17 +585,27 @@ async function handleSuccessfulPaymentUpdate(update: Record<string, unknown>, en
            ), unixepoch('now'))) + ?, 'unixepoch'),
            ?, ?
          WHERE changes() = 1`
-      ).bind(subscriptionId, order.user_id, order.user_id, PLUS_PERIOD_SECONDS, payment.telegram_payment_charge_id, `telegram-stars-order:${order.id}`)
+      ).bind(subscriptionId, order.user_id, order.user_id, PLUS_PERIOD_SECONDS, payment.telegram_payment_charge_id, `telegram-stars-order:${order.id}`),
+      env.DB.prepare(
+        "INSERT INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) SELECT ?, ?, 250, 'plus_monthly_purchase', ? WHERE changes() = 1"
+      ).bind(crypto.randomUUID(), order.user_id, `plus-coins:${order.id}`),
+      env.DB.prepare(
+        "INSERT INTO account_coin_wallets (user_id, balance) SELECT ?, 250 WHERE changes() = 1 ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250, updated_at = CURRENT_TIMESTAMP"
+      ).bind(order.user_id)
     ]);
     const inserted = (results[0] as D1Change)?.meta?.changes ?? 0;
     const subscriptionInserted = (results[2] as D1Change)?.meta?.changes ?? 0;
+    const coinsLedgerInserted = (results[3] as D1Change)?.meta?.changes ?? 0;
+    const walletUpdated = (results[4] as D1Change)?.meta?.changes ?? 0;
     if (inserted === 0) {
       const known = await env.DB.prepare("SELECT status FROM telegram_star_payments WHERE telegram_payment_charge_id = ? OR order_id = ?")
         .bind(payment.telegram_payment_charge_id, order.id).first<{ status: string }>();
       if (known) return json({ ok: true, duplicate: true, activated: false });
       return json({ error: "Payment was not applied; retry delivery" }, 503);
     }
-    if (subscriptionInserted !== 1) return json({ error: "Payment recorded but entitlement activation failed; manual reconciliation required" }, 500);
+    if (subscriptionInserted !== 1 || coinsLedgerInserted !== 1 || walletUpdated !== 1) {
+      return json({ error: "Payment recorded but Plus activation or renewal reward failed; manual reconciliation required" }, 500);
+    }
   } catch {
     return json({ error: "Payment processing failed; Telegram should retry this update" }, 503);
   }
