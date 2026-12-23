@@ -613,7 +613,7 @@ async function handleUpdateGroupTimezone(request: Request, env: Env, session: Se
   let body: { chatId?: unknown; timeZone?: unknown };
   try { body = await request.json() as { chatId?: unknown; timeZone?: unknown }; }
   catch { return json({ error: "Invalid JSON" }, 400); }
-  if (typeof body.chatId !== "string" || !/^-?\\d{1,20}$/.test(body.chatId)
+  if (typeof body.chatId !== "string" || !/^-?\d{1,20}$/.test(body.chatId)
     || typeof body.timeZone !== "string" || body.timeZone.length > 64) {
     return json({ error: "Invalid group ID or IANA timezone" }, 400);
   }
