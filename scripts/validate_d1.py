@@ -191,6 +191,124 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         == ("HESUMI group", "supergroup"),
         "Group membership must be scoped to the Telegram account and chat",
     )
+    check(
+        db.execute("SELECT time_zone FROM account_profiles WHERE user_id = 1").fetchone()[0] == "UTC",
+        "Account timezone must have a safe UTC default",
+    )
+    db.execute("UPDATE account_profiles SET time_zone = 'Europe/Amsterdam', time_zone_set_at = CURRENT_TIMESTAMP WHERE user_id = 1")
+    check(
+        db.execute("SELECT time_zone FROM account_profiles WHERE user_id = 1").fetchone()[0] == "Europe/Amsterdam",
+        "Account timezone must be stored server-side",
+    )
+
+    db.execute(
+        "INSERT INTO telegram_group_settings (chat_id, time_zone, time_zone_set_by_user_id) VALUES ('-1001234567890', 'Europe/Amsterdam', 1)"
+    )
+    db.execute(
+        "INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms) VALUES (1, 'Europe/Amsterdam', '2026-12-23', 12, 1798066800000)"
+    )
+    db.execute(
+        "INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms) VALUES ('-1001234567890', 'Europe/Amsterdam', '2026-12-23', 12, 1798066800000)"
+    )
+    check(
+        db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 12
+        and db.execute("SELECT counted_messages FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'").fetchone()[0] == 12,
+        "Free and Plus usage state must be stored in distinct account and group scopes",
+    )
+
+    db.execute(
+        """INSERT INTO account_plus_subscriptions
+        (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+        VALUES ('plus-1', 1, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-1', 'stars-invoice-1')"""
+    )
+    try:
+        db.execute(
+            """INSERT INTO account_plus_subscriptions
+            (id, user_id, provider, status, starts_at, expires_at, telegram_payment_charge_id, idempotency_key)
+            VALUES ('plus-duplicate', 2, 'telegram_stars', 'active', '2026-12-01 00:00:00', '2027-01-01 00:00:00', 'stars-charge-1', 'stars-invoice-2')"""
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Telegram Stars payment charge IDs must be unique to prevent duplicate Plus grants")
+
+    # Exercise the same conditional UPSERT pattern used by the Worker. SQLite serializes
+    # these statements in D1 batches; a repeated update/message cannot consume the counter twice.
+    account_counter_sql = """INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
+      SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+      ON CONFLICT(user_id) DO UPDATE SET
+        usage_date = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE account_message_usage_state.usage_date END,
+        counted_messages = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 1 ELSE account_message_usage_state.counted_messages + 1 END,
+        reset_at_ms = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE account_message_usage_state.reset_at_ms END,
+        time_zone = excluded.time_zone, updated_at = CURRENT_TIMESTAMP
+      WHERE CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 0 ELSE account_message_usage_state.counted_messages END < 5000"""
+    # Reset the seed state to verify the exact 5,000-message cap.
+    db.execute("DELETE FROM account_message_usage_state WHERE user_id = 1")
+    db.execute("UPDATE account_profiles SET total_counted_messages = 0, pending_messages = 0 WHERE user_id = 1")
+    now_ms, reset_at = 1000, 9999999999999
+    for message_number in range(5001):
+        update_id = 700000 + message_number
+        message_id = 20000 + message_number
+        db.execute("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)", (update_id,))
+        db.execute(
+            """INSERT OR IGNORE INTO telegram_counted_messages
+            (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
+            SELECT ?, '-1001234567890', ?, 1, 'account', '2026-12-23', 0 WHERE changes() = 1""",
+            (update_id, message_id),
+        )
+        db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, now_ms, now_ms, now_ms, now_ms))
+        db.execute("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1", (update_id,))
+        db.execute(
+            "UPDATE account_profiles SET total_counted_messages = total_counted_messages + 1, pending_messages = pending_messages + 1 WHERE user_id = 1 AND changes() = 1"
+        )
+    check(
+        db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 5000,
+        "Free counter must stop exactly at 5,000 without exceeding the cap",
+    )
+    check(
+        db.execute("SELECT total_counted_messages, pending_messages FROM account_profiles WHERE user_id = 1").fetchone() == (5000, 5035),
+        "Only messages accepted by the Free counter may increase account progress totals",
+    )
+
+    # Repeated Telegram update IDs and duplicate chat/message IDs must be harmless.
+    db.execute("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (700000)")
+    db.execute(
+        """INSERT OR IGNORE INTO telegram_counted_messages
+        (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
+        SELECT 900001, '-1001234567890', 20000, 1, 'account', '2026-12-23', 0 WHERE changes() = 1"""
+    )
+    db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, now_ms, now_ms, now_ms, now_ms))
+    check(
+        db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 5000,
+        "Duplicate update/message delivery must not increase the daily counter",
+    )
+
+    db.execute("DELETE FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'")
+    group_counter_sql = """INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms)
+      SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+      ON CONFLICT(chat_id) DO UPDATE SET
+        usage_date = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE telegram_group_message_usage_state.usage_date END,
+        counted_messages = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 1 ELSE telegram_group_message_usage_state.counted_messages + 1 END,
+        reset_at_ms = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.reset_at_ms ELSE telegram_group_message_usage_state.reset_at_ms END,
+        time_zone = excluded.time_zone, updated_at = CURRENT_TIMESTAMP
+      WHERE CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 0 ELSE telegram_group_message_usage_state.counted_messages END < 7500"""
+    for message_number in range(7501):
+        update_id = 800000 + message_number
+        message_id = 40000 + message_number
+        db.execute("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)", (update_id,))
+        db.execute(
+            """INSERT OR IGNORE INTO telegram_counted_messages
+            (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
+            SELECT ?, '-1001234567890', ?, 1, 'group', '2026-12-23', 0 WHERE changes() = 1""",
+            (update_id, message_id),
+        )
+        db.execute(group_counter_sql, ("-1001234567890", "Europe/Amsterdam", "2026-12-23", reset_at, now_ms, now_ms, now_ms, now_ms))
+        db.execute("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1", (update_id,))
+    check(
+        db.execute("SELECT counted_messages FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'").fetchone()[0] == 7500,
+        "The Plus group counter must stop at 7,500 regardless of how many Plus accounts exist",
+    )
+
     db.execute("INSERT INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (1, 2)")
     check(
         db.execute(
@@ -220,7 +338,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 14, f"Expected 14 migrations, found {len(migrations)}")
+    check(len(migrations) == 15, f"Expected 15 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -622,7 +740,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1/config checks passed: 14 migrations, account profiles/characters/acquisition history/wallets/daily usage/blocks, Telegram group membership/update deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
+    print("D1/config checks passed: 15 migrations, account profiles/timezones/characters/acquisition history/wallets, Free 5,000 and shared Plus 7,500 counter caps, subscription idempotency, Telegram update/message deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
