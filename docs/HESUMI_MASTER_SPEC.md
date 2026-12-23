@@ -173,7 +173,7 @@
 
 ## 12. Telegram webhook counting implementation status
 
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** additive migration 0015 adds account/group timezone configuration, account/group usage state, message deduplication and a server-owned Plus subscription table. Existing 14 migrations and all legacy tables remain unchanged.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** additive migration 0015 adds account/group timezone configuration, account/group usage state, message deduplication and a server-owned Plus subscription table; additive migration 0016 adds Telegram Stars orders, pre-checkout approvals and a payment ledger. Existing migrations 0001–0015 and all legacy tables remain unchanged.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** webhook registration and message counting run on the Worker; the final dedupe + counter + account progress update is one D1 batch. It does not award XP or Coins and does not change the message-to-XP formula.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** user timezone can be set through Mini App/API. The first Mini App visit saves the device IANA timezone only when the account has never explicitly configured one. UTC is the server default.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** group timezone setting calls Telegram Bot API getChatMember and accepts only creator/administrator status. Bot must be administrator to reliably verify group members.
