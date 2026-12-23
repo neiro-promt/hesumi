@@ -36,6 +36,10 @@ Accepts `{"chatId":"-1001234567890"}`. The group must already have been observed
 
 The webhook currently does not increment message counters, award progress, or enforce daily caps. Those behaviors remain disabled until the exact countable-message definition and base message-to-progress formula are approved.
 
+## Daily message allowance domain
+
+`apps/api/src/domain/message-limits.ts` implements the approved 5,000/7,500 daily account limits and derives the usage-date bucket in `Europe/Moscow` time. It is a pure helper only: it does not decide which Telegram updates are countable and is not yet wired into the webhook.
+
 ## Evolution domain and transaction API
 
 `apps/api/src/domain/evolution.ts` provides a pure, side-effect-free decision function for the approved stage prices. It validates the supplied balance and returns the next stage and remaining balance.
