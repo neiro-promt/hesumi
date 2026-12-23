@@ -48,7 +48,7 @@ Continue to include any other update types HESUMI already needs. Do not configur
 
 ## Test and launch limitations
 
-- Migration `0016_telegram_stars_checkout.sql` is additive and has not been applied to production.
+- Migrations `0016_telegram_stars_checkout.sql` and `0017_telegram_star_single_use_precheckout.sql` are additive and have not been applied to production.
 - Automated tests and SQLite schema/transaction validation do not replace payment testing with Telegram's dedicated test environment. The Worker supports that environment through `TELEGRAM_API_MODE=test`.
 - Before launch, configure the test bot/webhook and exercise success, cancellation, duplicate delivery, renewal, expiry and refund end-to-end.
 - Telegram Stars payments for digital goods/services must use XTR; no external payment provider or bank-card flow is used.
