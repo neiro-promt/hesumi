@@ -151,3 +151,18 @@ footer span { color: #d89c86; margin: 0 5px; }
   .stat-card small { font-size: 8px; }
   .panel { padding: 14px; }
 }
+
+.character-actions { margin-left: auto; display: grid; justify-items: end; gap: 6px; }
+.character-actions .active-label { margin-left: 0; }
+.evolve-button, .activate-button {
+  max-width: 175px; min-height: 30px; padding: 6px 8px;
+  border: 1px solid #d5e2c8; border-radius: 9px; background: #edf5e6;
+  color: #607d54; font: 800 7px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: .25px; text-align: center; cursor: pointer;
+}
+.activate-button { margin-left: auto; border-color: #f0d7c8; background: #fff1e8; color: #9c6d5d; }
+.max-stage-label { color: #9a887b; font: 800 7px ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .4px; }
+.evolve-button:disabled, .activate-button:disabled { opacity: .5; cursor: not-allowed; }
+@media (max-width: 360px) {
+  .evolve-button, .activate-button { max-width: 130px; font-size: 6px; }
+}
