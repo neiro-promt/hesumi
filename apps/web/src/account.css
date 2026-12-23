@@ -310,3 +310,26 @@ footer span { color: #d89c86; margin: 0 5px; }
 @media (prefers-reduced-motion: reduce) {
   .starter-emoji, .character-emoji { animation: none !important; }
 }
+
+.starter-preview-button {
+  width: 100%; min-height: 28px; padding: 6px 5px;
+  border: 1px dashed #d9c8b7; border-radius: 8px; background: #fffaf3;
+  color: #947a68; font: 800 7px ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: .3px; cursor: pointer;
+}
+.starter-preview-button:disabled { opacity: .5; cursor: wait; }
+.starter-greeting, .character-greeting {
+  margin: 0; padding: 8px 9px; border: 1px solid #e8dfd3; border-radius: 9px;
+  background: #fffaf3; color: #77685d; font: 9px/1.45 Georgia, serif;
+}
+.starter-greeting { min-height: 42px; }
+.character-greet-button {
+  max-width: 175px; min-height: 27px; padding: 5px 7px;
+  border: 1px dashed #d9c8b7; border-radius: 8px; background: #fffaf3;
+  color: #947a68; font: 800 7px ui-monospace, SFMono-Regular, Consolas, monospace; cursor: pointer;
+}
+.character-greet-button:disabled { opacity: .5; cursor: wait; }
+.character-greeting { max-width: 175px; }
+@media (max-width: 360px) {
+  .character-greet-button, .character-greeting { max-width: 130px; font-size: 6px; }
+}
