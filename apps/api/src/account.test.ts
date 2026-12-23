@@ -377,3 +377,195 @@ describe("scheduled Telegram webhook maintenance", () => {
     expect(queries[0]).toContain("datetime('now', '-2 days')");
   });
 });
+
+
+describe("POST /api/characters/evolve", () => {
+  const character = { id: "char-1", character_id: "kitten", stage: "egg", balance: 200 };
+  const updatedCharacter = { id: "char-1", character_id: "kitten", stage: "baby", is_active: 1, balance: 100 };
+  const idempotencyKey = "550e8400-e29b-41d4-a716-446655440000";
+
+  function makeEvolutionDb(options?: {
+    current?: typeof character | null;
+    existing?: { reason: string; amount: number } | null;
+    updated?: typeof updatedCharacter | null;
+    changes?: number[];
+  }) {
+    const calls: string[] = [];
+    const db = {
+      prepare(query: string) {
+        return {
+          bind(..._values: unknown[]) {
+            return this;
+          },
+          async first<T>() {
+            if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+            if (query.includes("SELECT id FROM users")) return { id: 7 } as T;
+            if (query.includes("SELECT reason, amount FROM account_coin_ledger")) return (options?.existing ?? null) as T | null;
+            if (query.includes("c.is_active = 1")) return (options?.current === undefined ? character : options.current) as T | null;
+            if (query.includes("SELECT c.id, c.character_id, c.stage, c.is_active, w.balance")) return (options?.updated === undefined ? updatedCharacter : options.updated) as T | null;
+            return null;
+          }
+        };
+      },
+      async batch(statements: unknown[]) {
+        calls.push(...statements.map((statement) => String(statement)));
+        return (options?.changes ?? [1, 1, 1]).map((changes) => ({ meta: { changes } }));
+      }
+    };
+    return { db, calls };
+  }
+
+  it("evolves the active owned character and atomically spends the approved Coins price", async () => {
+    const fake = makeEvolutionDb();
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      evolved: true,
+      alreadyProcessed: false,
+      character: { id: "char-1", characterId: "kitten", stage: "baby", isActive: true },
+      wallet: { balance: 100 },
+      spentCoins: 100
+    });
+    expect(fake.calls).toHaveLength(3);
+  });
+
+  it("rejects evolution when the account does not have enough Coins", async () => {
+    const fake = makeEvolutionDb({
+      current: { ...character, stage: "teen", balance: 999 }
+    });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      error: "Not enough Coins",
+      requiredCoins: 1000,
+      availableCoins: 999
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("rejects an adult character without charging Coins", async () => {
+    const fake = makeEvolutionDb({
+      current: { ...character, stage: "adult", balance: 10000 }
+    });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("does not evolve a character that is not active and owned by the account", async () => {
+    const fake = makeEvolutionDb({ current: null });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(404);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("returns the prior result for a retried idempotency key", async () => {
+    const fake = makeEvolutionDb({
+      existing: { reason: "evolution:char-1:kitten:egg:baby", amount: -100 }
+    });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      evolved: true,
+      alreadyProcessed: true,
+      character: { id: "char-1", characterId: "kitten", stage: "baby", isActive: true },
+      wallet: { balance: 100 }
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("does not reuse an idempotency key from another transaction", async () => {
+    const fake = makeEvolutionDb({
+      existing: { reason: "market_purchase:hat", amount: -50 }
+    });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("does not invent a wallet or starting Coins", async () => {
+    const fake = makeEvolutionDb({
+      current: { ...character, balance: null } as unknown as typeof character
+    });
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/characters/evolve", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId: "char-1", idempotencyKey })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    expect(fake.calls).toHaveLength(0);
+  });
+});
