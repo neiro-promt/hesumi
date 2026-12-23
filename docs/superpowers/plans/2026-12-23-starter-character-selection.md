@@ -88,7 +88,10 @@
 - **Ruling:** acquisition history is linked to the account but deliberately not FK-cascaded to the character instance. The API writes the character and history atomically; keeping the provenance record independent means a future inventory-lifecycle change cannot erase the acquisition audit. Cost if this ruling is wrong: a manual database edit could leave a history row pointing to a missing character; no application delete path exists.
 - The API creates the starter character and acquisition history atomically; the migration and endpoint preserve existing character collections and do not touch wallets or Coins.
 - The UI displays eight free starter cards only for an account whose server-owned collection and starter history are both empty.
-- Final CI after the documentation and display-name commits: pending at the time of this record; update this section when the run completes.
+- **TDD RED:** a database-write failure regression test demonstrated that a failed D1 batch was incorrectly returned as `409 Conflict`.
+- **TDD GREEN:** the handler now returns `500` when the atomic write fails without an existing winner, while preserving `200`/`409` for same/different concurrent selections.
+- Latest confirmed code CI: [51373175481](https://github.com/neiro-promt/hesumi/actions/runs/51373175481) — 83/83 tests passed, all 14 D1 migrations/config checks passed, TypeScript and production build passed, npm audit reported 0 vulnerabilities.
+- Documentation-only follow-up after this run records the non-cascading acquisition-history reference; final CI for that documentation commit is pending.
 
 ## Execution notes
 
