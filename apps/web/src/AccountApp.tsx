@@ -45,6 +45,14 @@ const characterMeta: Record<string, { name: string; trait: string; emoji: string
   turtle: { name: "Черепаха", trait: "Мудрая", emoji: "🐢" }
 };
 
+const evolutionCosts: Record<Character["stage"], number | null> = {
+  egg: 100,
+  baby: 250,
+  child: 500,
+  teen: 1000,
+  adult: null
+};
+
 const stageLabels: Record<Character["stage"], string> = {
   egg: "Яйцо",
   baby: "Малыш",
@@ -180,6 +188,48 @@ export default function AccountApp() {
     }
   };
 
+  const activateCharacter = async (characterInstanceId: string) => {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/characters/active`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось активировать персонажа.");
+      await loadAccount(token);
+      setMessage("Этот персонаж теперь активен.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось активировать персонажа.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const evolveCharacter = async (characterInstanceId: string) => {
+    if (!token) return;
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/characters/evolve`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ characterInstanceId, idempotencyKey: crypto.randomUUID() })
+      });
+      const result = await response.json() as { error?: string; spentCoins?: number; alreadyProcessed?: boolean };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось развить персонажа.");
+      await loadAccount(token);
+      setMessage(result.alreadyProcessed
+        ? "Эта эволюция уже была применена."
+        : `Эволюция завершена. Потрачено ${result.spentCoins ?? 0} Coins.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось развить персонажа.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const account = accountData?.account;
 
   return (
@@ -272,7 +322,34 @@ export default function AccountApp() {
                     <article className={character.isActive ? "character-row active" : "character-row"} key={character.id}>
                       <span className="character-emoji">{meta.emoji}</span>
                       <span className="character-copy"><strong>{meta.name}</strong><small>{meta.trait} · {stageLabels[character.stage]}</small></span>
-                      {character.isActive && <span className="active-label">АКТИВЕН</span>}
+                      {character.isActive ? (
+                        <div className="character-actions">
+                          <span className="active-label">АКТИВЕН</span>
+                          {evolutionCosts[character.stage] === null ? (
+                            <span className="max-stage-label">МАКС. СТАДИЯ</span>
+                          ) : (
+                            <button
+                              className="evolve-button"
+                              disabled={busy || !accountData.wallet || accountData.wallet.balance < (evolutionCosts[character.stage] ?? 0)}
+                              onClick={() => void evolveCharacter(character.id)}
+                            >
+                              {!accountData.wallet
+                                ? "КОШЕЛЁК НЕ АКТИВИРОВАН"
+                                : accountData.wallet.balance < (evolutionCosts[character.stage] ?? 0)
+                                  ? `НУЖНО ${evolutionCosts[character.stage]} COINS`
+                                  : `ЭВОЛЮЦИЯ · ${evolutionCosts[character.stage]} COINS`}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          className="activate-button"
+                          disabled={busy}
+                          onClick={() => void activateCharacter(character.id)}
+                        >
+                          СДЕЛАТЬ АКТИВНЫМ
+                        </button>
+                      )}
                     </article>
                   );
                 })}
