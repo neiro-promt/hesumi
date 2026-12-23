@@ -446,7 +446,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
   }>();
   if (!account) return json({ error: "User not found" }, 404);
 
-  const [characters, groups, wallet] = await Promise.all([
+  const [characters, groups, blocks, wallet] = await Promise.all([
     env.DB.prepare(
       "SELECT id, character_id, stage, is_active, created_at FROM account_characters WHERE user_id = ? ORDER BY created_at, id"
     ).bind(account.id).all<{
@@ -464,6 +464,14 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       chat_type: string;
       last_seen_at: string;
       is_primary: number;
+    }>(),
+    env.DB.prepare(
+      "SELECT u.telegram_id, u.first_name, u.username, b.created_at FROM account_blocks b JOIN users u ON u.id = b.blocked_user_id WHERE b.blocker_user_id = ? ORDER BY b.created_at DESC, u.telegram_id"
+    ).bind(account.id).all<{
+      telegram_id: string;
+      first_name: string;
+      username: string | null;
+      created_at: string;
     }>(),
     env.DB.prepare(
       "SELECT balance FROM account_coin_wallets WHERE user_id = ?"
@@ -493,6 +501,12 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       type: group.chat_type,
       lastSeenAt: group.last_seen_at,
       isPrimary: group.is_primary === 1
+    })),
+    blocks: blocks.results.map((block) => ({
+      telegramId: block.telegram_id,
+      firstName: block.first_name,
+      username: block.username,
+      createdAt: block.created_at
     })),
     wallet: wallet ? { balance: wallet.balance } : null
   });
