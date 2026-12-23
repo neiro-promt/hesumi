@@ -1031,8 +1031,8 @@ describe("admin account moderation", () => {
 
 
 describe("POST /api/characters/choose-starter", () => {
-  type StarterCharacter = { id: string; character_id: string; stage: string; is_active: number; created_at: string };
-  type Acquisition = { id: string; character_instance_id: string; character_id: string; source: string; source_reference: string | null; acquired_at: string };
+  type StarterCharacter = { id: string; user_id: number; character_id: string; stage: string; is_active: number; created_at: string };
+  type Acquisition = { id: string; user_id: number; character_instance_id: string; character_id: string; source: string; source_reference: string | null; acquired_at: string };
 
   function makeStarterDb(options: {
     users?: Record<string, number>;
@@ -1059,7 +1059,7 @@ describe("POST /api/characters/choose-starter", () => {
             if (query.includes("FROM account_character_acquisitions")) {
               const userId = Number(this.values[0]);
               const source = query.includes("source = 'starter_selection'") ? "starter_selection" : String(this.values[1]);
-              const row = acquisitions.find((item) => item.source === source && item.id.startsWith(String(userId) + ":"));
+              const row = acquisitions.find((item) => item.source === source && item.user_id === userId);
               return row ? {
                 id: row.id,
                 character_instance_id: row.character_instance_id,
@@ -1071,15 +1071,15 @@ describe("POST /api/characters/choose-starter", () => {
             }
             if (query.includes("FROM account_characters WHERE user_id")) {
               const userId = Number(this.values[0]);
-              const row = characters.find((item) => item.id.startsWith(String(userId) + ":"));
+              const row = characters.find((item) => item.user_id === userId);
               return row ? { id: row.id, character_id: row.character_id } as T : null;
             }
             return null;
           },
           async all<T>() {
             queries.push(query);
-            if (query.includes("FROM account_characters")) return { results: characters.filter((row) => row.id.startsWith("7:")) as T[] };
-            if (query.includes("FROM account_character_acquisitions")) return { results: acquisitions.filter((row) => row.id.startsWith("7:")) as T[] };
+            if (query.includes("FROM account_characters")) return { results: characters.filter((row) => row.user_id === 7) as T[] };
+            if (query.includes("FROM account_character_acquisitions")) return { results: acquisitions.filter((row) => row.user_id === 7) as T[] };
             return { results: [] as T[] };
           }
         };
@@ -1090,13 +1090,14 @@ describe("POST /api/characters/choose-starter", () => {
         const characterInsert = statements[0];
         const historyInsert = statements[1];
         const [characterId, userId, characterType] = characterInsert.values as [string, number, string];
-        const existingCharacter = characters.find((item) => item.id.startsWith(String(userId) + ":"));
-        const existingStarter = acquisitions.find((item) => item.id.startsWith(String(userId) + ":") && item.source === "starter_selection");
+        const existingCharacter = characters.find((item) => item.user_id === userId);
+        const existingStarter = acquisitions.find((item) => item.user_id === userId && item.source === "starter_selection");
         let characterChanges = 0;
         let historyChanges = 0;
         if (!existingCharacter && !existingStarter) {
           characters.push({
             id: characterId,
+            user_id: userId,
             character_id: characterType,
             stage: "egg",
             is_active: 1,
@@ -1106,6 +1107,7 @@ describe("POST /api/characters/choose-starter", () => {
           const [acquisitionId, historyUserId, instanceId, characterIdForHistory] = historyInsert.values as [string, number, string, string];
           acquisitions.push({
             id: acquisitionId,
+            user_id: historyUserId,
             character_instance_id: instanceId,
             character_id: characterIdForHistory,
             source: "starter_selection",
@@ -1181,7 +1183,7 @@ describe("POST /api/characters/choose-starter", () => {
 
   it("rejects an account that already owns a character without starter history", async () => {
     const fake = makeStarterDb({
-      characters: [{ id: "7:existing-character", character_id: "rabbit", stage: "baby", is_active: 1, created_at: "2026-12-20 10:00:00" }]
+      characters: [{ id: "existing-character", user_id: 7, character_id: "rabbit", stage: "baby", is_active: 1, created_at: "2026-12-20 10:00:00" }]
     });
     const response = await requestStarter("123456789", "dog", fake);
 
@@ -1215,15 +1217,18 @@ describe("POST /api/characters/choose-starter", () => {
     expect(fake.batchCalls).toBe(0);
   });
 
-  it("isolates starter ownership by Telegram account", async () => {
-    const fake = makeStarterDb();
-    const first = await requestStarter("123456789", "kitten", fake);
-    const second = await requestStarter("987654321", "turtle", fake);
+  it("allows every approved character as a starter choice", async () => {
+    const ids = ["kitten", "dog", "rabbit", "dragon", "slime", "panda", "ghost", "turtle"];
+    const users = Object.fromEntries(ids.map((_, index) => [String(100000001 + index), index + 1]));
+    const fake = makeStarterDb({ users });
 
-    expect(first.status).toBe(201);
-    expect(second.status).toBe(201);
-    expect(fake.characters).toHaveLength(2);
-    expect(fake.characters.map((item) => item.character_id)).toEqual(["kitten", "turtle"]);
-    expect(fake.acquisitions).toHaveLength(2);
+    for (let index = 0; index < ids.length; index += 1) {
+      const response = await requestStarter(String(100000001 + index), ids[index], fake);
+      expect(response.status, ids[index]).toBe(201);
+    }
+
+    expect(fake.characters).toHaveLength(8);
+    expect(fake.characters.map((item) => item.character_id)).toEqual(ids);
+    expect(fake.acquisitions).toHaveLength(8);
   });
 });
