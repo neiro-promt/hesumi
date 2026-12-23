@@ -31,6 +31,22 @@ type BlockedAccount = {
   username: string | null;
   createdAt: string;
 };
+type AdminAccount = {
+  telegram_id: string;
+  first_name: string;
+  username: string | null;
+  is_banned: number;
+  banned_reason: string | null;
+  primary_group_id: string | null;
+  total_counted_messages: number;
+  pending_messages: number;
+  active_character: string | null;
+  coin_balance: number | null;
+  blocked_accounts: number;
+};
+type AdminData = { stats: Record<string, number>; accounts: AdminAccount[] };
+
+
 type AccountData = {
   account: Account;
   groups: Group[];
@@ -85,11 +101,32 @@ export default function AccountApp() {
   const [message, setMessage] = useState("Подключаем твой мир HESUMI…");
   const [busy, setBusy] = useState(false);
   const [blockInput, setBlockInput] = useState("");
+  const [adminData, setAdminData] = useState<AdminData | null>(null);
+  const [banReason, setBanReason] = useState("");
 
   const loadAccount = useCallback(async (sessionToken: string) => {
     const data = await fetchAccount(sessionToken);
     setAccountData(data);
     return data;
+  }, []);
+
+  const loadAdmin = useCallback(async (sessionToken: string) => {
+    try {
+      const headers = { authorization: `Bearer ${sessionToken}` };
+      const [overviewResponse, accountsResponse] = await Promise.all([
+        fetch(`${apiBase}/api/admin/overview`, { headers }),
+        fetch(`${apiBase}/api/admin/accounts`, { headers })
+      ]);
+      if (!overviewResponse.ok || !accountsResponse.ok) {
+        setAdminData(null);
+        return;
+      }
+      const overview = await overviewResponse.json() as { stats: Record<string, number> };
+      const accounts = await accountsResponse.json() as { accounts: AdminAccount[] };
+      setAdminData({ stats: overview.stats, accounts: accounts.accounts });
+    } catch {
+      setAdminData(null);
+    }
   }, []);
 
   const authenticate = useCallback(async () => {
@@ -115,13 +152,14 @@ export default function AccountApp() {
         // The current in-memory session remains usable.
       }
       await loadAccount(data.token);
+      await loadAdmin(data.token);
       setMessage(`Рады видеть тебя, ${data.user.firstName}!`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось войти в HESUMI.");
     } finally {
       setBusy(false);
     }
-  }, [loadAccount]);
+  }, [loadAccount, loadAdmin]);
 
   useEffect(() => {
     let mounted = true;
@@ -151,6 +189,7 @@ export default function AccountApp() {
         try {
           setToken(savedToken);
           await loadAccount(savedToken);
+          await loadAdmin(savedToken);
           if (mounted) setMessage(savedName ? `С возвращением, ${savedName}!` : "С возвращением в HESUMI!");
           return;
         } catch {
@@ -171,7 +210,7 @@ export default function AccountApp() {
 
     void bootstrap();
     return () => { mounted = false; };
-  }, [authenticate, loadAccount]);
+  }, [authenticate, loadAccount, loadAdmin]);
 
   const choosePrimaryGroup = async (chatId: string) => {
     if (!token || !chatId) return;
@@ -277,6 +316,31 @@ export default function AccountApp() {
       setMessage("Блокировка снята.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось снять блокировку.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const moderateAccount = async (telegramId: string, banned: boolean) => {
+    if (!token) return;
+    if (banned && banReason.trim().length < 3) {
+      setMessage("Укажи причину блокировки минимум из трёх символов.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await fetch(`${apiBase}/api/admin/users/ban`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId, banned, reason: banned ? banReason.trim() : "Административная разблокировка" })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Не удалось изменить статус аккаунта.");
+      await loadAdmin(token);
+      setBanReason("");
+      setMessage(banned ? "Аккаунт заблокирован." : "Блокировка аккаунта снята.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось изменить статус аккаунта.");
     } finally {
       setBusy(false);
     }
@@ -456,6 +520,59 @@ export default function AccountApp() {
               <p className="helper-text">В блок-листе пока никого нет.</p>
             )}
           </section>
+
+          {adminData && (
+            <section className="panel admin-panel">
+              <div className="section-heading">
+                <div><p className="eyebrow">СЛУЖЕБНЫЙ РАЗДЕЛ</p><h2>Панель администратора</h2></div>
+                <span className="heading-stamp">ADM</span>
+              </div>
+              <div className="admin-stats">
+                <div><strong>{adminData.stats.account_profiles ?? 0}</strong><small>аккаунтов</small></div>
+                <div><strong>{adminData.stats.account_characters ?? 0}</strong><small>персонажей</small></div>
+                <div><strong>{adminData.stats.observed_groups ?? 0}</strong><small>групп</small></div>
+                <div><strong>{adminData.stats.account_blocks ?? 0}</strong><small>блокировок</small></div>
+              </div>
+              <label className="field-label" htmlFor="ban-reason">Причина блокировки аккаунта</label>
+              <input
+                className="ban-reason-input"
+                id="ban-reason"
+                value={banReason}
+                onChange={(event) => setBanReason(event.target.value)}
+                maxLength={300}
+                placeholder="Укажи причину перед блокировкой"
+                disabled={busy}
+              />
+              <div className="admin-account-list">
+                {adminData.accounts.map((managed) => (
+                  <article className="admin-account-row" key={managed.telegram_id}>
+                    <div className="admin-account-head">
+                      <div><strong>{managed.first_name}</strong><small>{managed.username ? `@${managed.username}` : managed.telegram_id}</small></div>
+                      <span className={managed.is_banned === 1 ? "ban-state banned" : "ban-state"}>{managed.is_banned === 1 ? "ЗАБЛОКИРОВАН" : "АКТИВЕН"}</span>
+                    </div>
+                    <div className="admin-account-meta">
+                      <span>ID: {managed.telegram_id}</span>
+                      <span>Группа: {managed.primary_group_id ?? "—"}</span>
+                      <span>Персонаж: {managed.active_character ?? "—"}</span>
+                      <span>Coins: {managed.coin_balance ?? "кошелёк не создан"}</span>
+                      <span>Сообщения: {managed.total_counted_messages}</span>
+                    </div>
+                    {managed.telegram_id === account.telegramId ? (
+                      <small className="admin-self-label">ТВОЙ АДМИН-АККАУНТ</small>
+                    ) : (
+                      <button
+                        className={managed.is_banned === 1 ? "admin-unban-button" : "admin-ban-button"}
+                        disabled={busy || (managed.is_banned !== 1 && banReason.trim().length < 3)}
+                        onClick={() => void moderateAccount(managed.telegram_id, managed.is_banned !== 1)}
+                      >
+                        {managed.is_banned === 1 ? "СНЯТЬ БЛОКИРОВКУ" : "ЗАБЛОКИРОВАТЬ"}
+                      </button>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="panel account-panel">
             <div className="section-heading">
