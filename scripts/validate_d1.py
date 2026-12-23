@@ -259,7 +259,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         """INSERT INTO telegram_star_precheckout_queries (query_id, order_id, user_id, approved)
         VALUES ('precheckout-1', 'stars-order-1', 1, 1)"""
     )
-    db.execute("BEGIN")
+    db.execute("SAVEPOINT stars_payment_atomicity")
     db.execute(
         """INSERT OR IGNORE INTO telegram_star_payments
         (id, order_id, user_id, telegram_payment_charge_id, update_id, amount, currency, status)
@@ -292,6 +292,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         SELECT 1, 250 WHERE changes() = 1
         ON CONFLICT(user_id) DO UPDATE SET balance = account_coin_wallets.balance + 250"""
     )
+    db.execute("RELEASE SAVEPOINT stars_payment_atomicity")
     db.commit()
     check(db.execute("SELECT status FROM telegram_star_orders WHERE id = 'stars-order-1'").fetchone()[0] == "paid",
           "A confirmed Stars order must be marked paid")
