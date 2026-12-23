@@ -39,7 +39,8 @@ describe("Telegram message counting rules", () => {
 
   it.each([
     ["bot sender", { from: { id: 9, is_bot: true } }],
-    ["missing sender", { from: undefined }],\n    ["sender without bot flag", { from: { id: 123 } }],
+    ["missing sender", { from: undefined }],
+    ["sender without bot flag", { from: { id: 123 } }],
     ["anonymous admin sender chat", { sender_chat: { id: -100, title: "Group" } }],
     ["inline integration sender", { via_bot: { id: 99, is_bot: true } }],
     ["private chat", { chat: { id: 123, type: "private" } }],
@@ -54,7 +55,10 @@ describe("Telegram message counting rules", () => {
     ["pinned message event", { pinned_message: { message_id: 3 } }],
     ["group title change", { new_chat_title: "New title" }],
     ["topic creation event", { forum_topic_created: { name: "Topic" } }],
-    ["video chat event", { video_chat_started: {} }],\n    ["invoice service message", { invoice: { title: "Plus" } }],\n    ["successful payment service message", { successful_payment: { currency: "XTR", total_amount: 1 } }],\n    ["passport data service message", { passport_data: {} }]
+    ["video chat event", { video_chat_started: {} }],
+    ["invoice service message", { invoice: { title: "Plus" } }],
+    ["successful payment service message", { successful_payment: { currency: "XTR", total_amount: 1 } }],
+    ["passport data service message", { passport_data: {} }]
   ])("does not count %s", (_name, override) => {
     const update = {
       ...base,
