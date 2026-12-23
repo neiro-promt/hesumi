@@ -352,3 +352,28 @@ describe("PUT /api/account/primary-group", () => {
     expect(response.status).toBe(400);
   });
 });
+
+
+describe("scheduled Telegram webhook maintenance", () => {
+  it("removes deduplication records older than two days", async () => {
+    const queries: string[] = [];
+    const env = {
+      DB: {
+        prepare(query: string) {
+          queries.push(query);
+          return {
+            async run() {
+              return { meta: { changes: 3 } };
+            }
+          };
+        }
+      }
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    await worker.scheduled({} as ScheduledController, env);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain("DELETE FROM telegram_processed_updates");
+    expect(queries[0]).toContain("datetime('now', '-2 days')");
+  });
+});
