@@ -85,6 +85,7 @@
 - **TDD RED:** CI run for the initial API tests failed with the expected `404 Not Found` because `POST /api/characters/choose-starter` did not exist.
 - **TDD GREEN:** after implementation and correction of the test fake's character-instance lookup, CI run [51372077526](https://github.com/neiro-promt/hesumi/actions/runs/51372077526) passed with 79/79 tests, 14-migration D1 validation, TypeScript checks, production build and npm audit with zero vulnerabilities.
 - A separate name-catalog test was changed first to require the user's approved display names `Зайчик` and `Черепашка`; the production catalog was then aligned.
+- **Ruling:** acquisition history is linked to the account but deliberately not FK-cascaded to the character instance. The API writes the character and history atomically; keeping the provenance record independent means a future inventory-lifecycle change cannot erase the acquisition audit. Cost if this ruling is wrong: a manual database edit could leave a history row pointing to a missing character; no application delete path exists.
 - The API creates the starter character and acquisition history atomically; the migration and endpoint preserve existing character collections and do not touch wallets or Coins.
 - The UI displays eight free starter cards only for an account whose server-owned collection and starter history are both empty.
 - Final CI after the documentation and display-name commits: pending at the time of this record; update this section when the run completes.
