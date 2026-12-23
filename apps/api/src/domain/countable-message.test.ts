@@ -39,7 +39,7 @@ describe("Telegram message counting rules", () => {
 
   it.each([
     ["bot sender", { from: { id: 9, is_bot: true } }],
-    ["missing sender", { from: undefined }],
+    ["missing sender", { from: undefined }],\n    ["sender without bot flag", { from: { id: 123 } }],
     ["anonymous admin sender chat", { sender_chat: { id: -100, title: "Group" } }],
     ["inline integration sender", { via_bot: { id: 99, is_bot: true } }],
     ["private chat", { chat: { id: 123, type: "private" } }],
