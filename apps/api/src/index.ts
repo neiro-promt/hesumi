@@ -600,7 +600,7 @@ async function handleUpdateAccountTimezone(request: Request, env: Env, session: 
   if (!user) return json({ error: "User not found" }, 404);
 
   await env.DB.batch([
-    env.DB.prepare("UPDATE account_profiles SET time_zone = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?")
+    env.DB.prepare("UPDATE account_profiles SET time_zone = ?, time_zone_set_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?")
       .bind(body.timeZone, user.id),
     env.DB.prepare(
       "UPDATE account_message_usage_state SET time_zone = ?, reset_at_ms = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?"
@@ -682,7 +682,7 @@ async function handleSelectPrimaryGroup(request: Request, env: Env, session: Ses
 
 async function handleAccountOverview(env: Env, session: Session): Promise<Response> {
   const account = await env.DB.prepare(
-    "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages, p.time_zone FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
+    "SELECT u.id, u.telegram_id, u.first_name, u.username, u.created_at, p.primary_group_id, p.total_counted_messages, p.pending_messages, p.time_zone, p.time_zone_set_at FROM users u LEFT JOIN account_profiles p ON p.user_id = u.id WHERE u.telegram_id = ?"
   ).bind(session.telegramId).first<{
     id: number;
     telegram_id: string;
@@ -693,6 +693,7 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
     total_counted_messages: number | null;
     pending_messages: number | null;
     time_zone: string | null;
+    time_zone_set_at: string | null;
   }>();
   if (!account) return json({ error: "User not found" }, 404);
 
@@ -747,7 +748,8 @@ async function handleAccountOverview(env: Env, session: Session): Promise<Respon
       primaryGroupId: account.primary_group_id,
       totalCountedMessages: account.total_counted_messages ?? 0,
       pendingMessages: account.pending_messages ?? 0,
-      timeZone: account.time_zone ?? "UTC"
+      timeZone: account.time_zone ?? "UTC",
+      timeZoneConfigured: account.time_zone_set_at !== null
     },
     characters: characters.results.map((character) => ({
       id: character.id,
