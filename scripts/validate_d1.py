@@ -236,6 +236,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     # these statements in D1 batches; a repeated update/message cannot consume the counter twice.
     account_counter_sql = """INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
       SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+        AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND time_zone = ?)
       ON CONFLICT(user_id) DO UPDATE SET
         usage_date = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE account_message_usage_state.usage_date END,
         counted_messages = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 1 ELSE account_message_usage_state.counted_messages + 1 END,
@@ -256,7 +257,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
             SELECT ?, '-1001234567890', ?, 1, 'account', '2026-12-23', 0 WHERE changes() = 1""",
             (update_id, message_id),
         )
-        db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, now_ms, now_ms, now_ms, now_ms))
+        db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, 1, "Europe/Amsterdam", now_ms, now_ms, now_ms, now_ms))
         db.execute("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1", (update_id,))
         db.execute(
             "UPDATE account_profiles SET total_counted_messages = total_counted_messages + 1, pending_messages = pending_messages + 1 WHERE user_id = 1 AND changes() = 1"
@@ -286,6 +287,10 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     db.execute("DELETE FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'")
     group_counter_sql = """INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms)
       SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+        AND EXISTS (SELECT 1 FROM telegram_group_settings WHERE chat_id = ? AND time_zone = ?)
+        AND EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+          WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+            AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
       ON CONFLICT(chat_id) DO UPDATE SET
         usage_date = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE telegram_group_message_usage_state.usage_date END,
         counted_messages = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 1 ELSE telegram_group_message_usage_state.counted_messages + 1 END,
@@ -302,7 +307,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
             SELECT ?, '-1001234567890', ?, 1, 'group', '2026-12-23', 0 WHERE changes() = 1""",
             (update_id, message_id),
         )
-        db.execute(group_counter_sql, ("-1001234567890", "Europe/Amsterdam", "2026-12-23", reset_at, now_ms, now_ms, now_ms, now_ms))
+        db.execute(group_counter_sql, ("-1001234567890", "Europe/Amsterdam", "2026-12-23", reset_at, "-1001234567890", "Europe/Amsterdam", "-1001234567890", now_ms, now_ms, now_ms, now_ms))
         db.execute("UPDATE telegram_counted_messages SET counted = 1 WHERE update_id = ? AND changes() = 1", (update_id,))
     check(
         db.execute("SELECT counted_messages FROM telegram_group_message_usage_state WHERE chat_id = '-1001234567890'").fetchone()[0] == 7500,
