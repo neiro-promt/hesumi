@@ -131,12 +131,12 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `CharacterSprite` renders eight individual crisp-edge vector silhouettes with stage-aware visuals for Яйцо, Малыш, Ребёнок, Подросток and Взрослый; each character has its own idle-motion animation in the Mini App.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** each character has an individual greeting interaction in the Mini App. Greetings are cosmetic only and do not award XP, Coins or message progress.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/characters/active` switches the active character only among characters already owned by the account.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header and registers group/supergroup membership without persisting message content.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header, registers group/supergroup membership, classifies eligible user messages and applies the approved Free/Plus counters. Message content and media identifiers are not persisted.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function and authenticated `POST /api/characters/evolve` implement the approved stage progression and Coins prices with an idempotent account-owned ledger/wallet/stage transaction.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure daily allowance helper implements the approved 5,000/7,500 limits and computes the usage date in Moscow time; it is not connected to message counting until countability rules are finalized.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** daily usage is enforced in distinct account and group state tables: Free 5,000/account/local day; Plus 7,500/shared primary group/group-local day. IANA timezone identifiers and DST-aware next-midnight calculations are used.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** account-owned block storage and APIs are implemented; future random matchmaking and mutual invitations must exclude a pair if either account has blocked the other.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** allowlisted admin endpoints and Mini App dashboard expose account metrics, recent account state, and audited ban/unban controls.
-- **ТРЕБУЕТ РЕШЕНИЯ:** exact countable-message definition and base message-to-progress formula remain unresolved; therefore the webhook does not count messages or award progress.
+- **УТВЕРЖДЕНО:** eligible message types and exclusions are defined in this document and `docs/architecture/telegram-message-counting.md`. Message counting is implemented in the branch; the message-to-XP formula remains unresolved, so counts accumulate as pending progress without XP/Coins awards.
 - **ТРЕБУЕТ РУЧНОГО ДЕЙСТВИЯ:** Cloudflare D1/Worker setup and deployment, secret configuration, BotFather privacy setting, adding the bot to groups, and Telegram webhook registration have not been performed. See `docs/operations/telegram-webhook.md`.
 
 
@@ -160,10 +160,10 @@
 
 ## 11. Подсчёт сообщений и Telegram-ограничения
 
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Telegram webhook должен считать только реальные message updates от пользователей в основной группе; не сохранять текст, подписи, file IDs или медиа.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** unique update_id и атомарная запись счётчика предотвращают повторное начисление при повторной доставке.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** webhook counts only eligible `message` updates from real human senders in each account's selected primary group; it does not persist text, captions, file IDs or media.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** unique `update_id` and `(chat_id, message_id)` keys plus an atomic D1 batch prevent duplicate increments. The batch rechecks the active usage scope before reserving an update; if entitlement/primary-group state changes concurrently, the webhook returns 503 so Telegram can retry rather than consuming the update ID.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** текущая базовая формула перевода сообщений в XP/эволюционный прогресс не утверждена; можно хранить pending message progress, но нельзя самостоятельно назначать XP/Coins.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** для получения обычных сообщений в группе нужен отключённый Privacy Mode или права администратора; после изменения Privacy Mode бота нужно повторно добавить в группу. История до подключения бота недоступна.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** for ordinary group messages, disable Privacy Mode or grant the bot administrator rights; re-add the bot after changing Privacy Mode. Telegram Bot API does not provide pre-installation group history.
 
 
 ## 12. Telegram webhook counting implementation status
