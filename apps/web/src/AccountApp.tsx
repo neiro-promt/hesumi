@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import WebApp from "@twa-dev/sdk";
+import { CharacterSprite } from "./CharacterSprite";
+import type { CharacterSpriteId } from "./CharacterSprite";
 
 type ApiStatus = "checking" | "ready" | "unavailable";
 type Account = {
@@ -13,7 +15,7 @@ type Account = {
 };
 type Character = {
   id: string;
-  characterId: string;
+  characterId: CharacterSpriteId;
   stage: "egg" | "baby" | "child" | "teen" | "adult";
   isActive: boolean;
   createdAt: string;
@@ -526,7 +528,7 @@ export default function AccountApp() {
                   const meta = characterMeta[character.characterId] ?? { name: character.characterId, trait: "", emoji: "✦" };
                   return (
                     <article className={character.isActive ? "character-row active" : "character-row"} key={character.id}>
-                      <span className={`character-emoji starter-motion-${meta.animation}`}>{meta.emoji}</span>
+                      <CharacterSprite characterId={character.characterId} stage={character.stage} className={`character-emoji starter-motion-${meta.animation}`} />
                       <span className="character-copy"><strong>{meta.name}</strong><small>{meta.trait} · {stageLabels[character.stage]}</small></span>
                       {character.isActive ? (
                         <div className="character-actions">
@@ -578,7 +580,7 @@ export default function AccountApp() {
                   {Object.entries(characterMeta).map(([id, meta]) => (
                     <article className={`starter-card starter-card-${id}`} key={id}>
                       <div className="starter-art">
-                        <span className={`starter-emoji starter-motion-${meta.animation}`} aria-hidden="true">{meta.emoji}</span>
+                        <CharacterSprite characterId={id as CharacterSpriteId} stage="egg" className={`starter-emoji starter-motion-${meta.animation}`} />
                         <span className="starter-stage-pill">ЯЙЦО</span>
                       </div>
                       <div className="starter-card-title">
