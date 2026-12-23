@@ -14,6 +14,40 @@ def check(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+
+def evolve_account_character(
+    db: sqlite3.Connection,
+    user_id: int,
+    character_id: str,
+    from_stage: str,
+    to_stage: str,
+    cost: int,
+    idempotency_key: str,
+) -> int:
+    db.execute(
+        """INSERT OR IGNORE INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key)
+        SELECT ?, c.user_id, ?, ?, ? FROM account_characters c
+        JOIN account_coin_wallets w ON w.user_id = c.user_id
+        WHERE c.id = ? AND c.user_id = ? AND c.is_active = 1 AND c.stage = ?
+          AND w.balance >= ?
+          AND NOT EXISTS (SELECT 1 FROM account_coin_ledger WHERE idempotency_key = ?)""",
+        (str(uuid.uuid4()), -cost, f"evolution:{character_id}:{from_stage}:{to_stage}", idempotency_key,
+         character_id, user_id, from_stage, cost, idempotency_key),
+    )
+    inserted = db.execute("SELECT changes()").fetchone()[0]
+    db.execute(
+        """UPDATE account_coin_wallets SET balance = balance - ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND balance >= ? AND changes() = 1""",
+        (cost, user_id, cost),
+    )
+    db.execute(
+        """UPDATE account_characters SET stage = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND user_id = ? AND is_active = 1 AND stage = ? AND changes() = 1""",
+        (to_stage, character_id, user_id, from_stage),
+    )
+    return inserted
+
+
 def validate_account_owned_schema(db: sqlite3.Connection) -> None:
     db.execute(
         "INSERT INTO account_profiles (user_id, primary_group_id, total_counted_messages, pending_messages) VALUES (1, '-1001234567890', 120, 35)"
@@ -62,6 +96,35 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         pass
     else:
         raise AssertionError("Account Coins balance must never become negative")
+
+    db.execute("UPDATE account_coin_wallets SET balance = 500 WHERE user_id = 1")
+    check(
+        evolve_account_character(db, 1, "char-1", "egg", "baby", 100, "evolution-test-1") == 1,
+        "An active account character should evolve once when the wallet can cover the approved price",
+    )
+    check(
+        db.execute("SELECT stage FROM account_characters WHERE id = 'char-1'").fetchone()[0] == "baby"
+        and db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 400,
+        "Evolution must update the account character stage and deduct the matching Coins amount",
+    )
+    check(
+        evolve_account_character(db, 1, "char-1", "egg", "baby", 100, "evolution-test-1") == 0
+        and db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 400,
+        "An evolution retry must not deduct Coins twice",
+    )
+    db.execute("UPDATE account_coin_wallets SET balance = 99 WHERE user_id = 1")
+    check(
+        evolve_account_character(db, 1, "char-1", "baby", "child", 250, "evolution-test-insufficient") == 0
+        and db.execute("SELECT stage FROM account_characters WHERE id = 'char-1'").fetchone()[0] == "baby"
+        and db.execute("SELECT balance FROM account_coin_wallets WHERE user_id = 1").fetchone()[0] == 99,
+        "An insufficient balance must not change the character stage or wallet",
+    )
+    db.execute("UPDATE account_characters SET is_active = 0 WHERE user_id = 1 AND is_active = 1")
+    db.execute("UPDATE account_characters SET is_active = 1 WHERE id = 'char-2' AND user_id = 1")
+    check(
+        db.execute("SELECT id FROM account_characters WHERE user_id = 1 AND is_active = 1").fetchone()[0] == "char-2",
+        "Active character switching must leave exactly the selected account character active",
+    )
 
     db.execute(
         "INSERT INTO account_daily_message_usage (user_id, usage_date, counted_messages) VALUES (1, '2026-12-23', 5000)"
