@@ -714,7 +714,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
   if (privateMessage?.chat?.type === "private" && privateMessage.from?.is_bot === false
     && Number.isSafeInteger(privateMessage.from.id) && Number.isSafeInteger(privateMessage.chat.id)
     && typeof privateMessage.text === "string"
-    && privateMessage.text.trim().split(/[\\s@]/, 1)[0] === "/paysupport") {
+    && privateMessage.text.trim().split(/[\s@]/, 1)[0] === "/paysupport") {
     const supportContact = env.SUPPORT_CONTACT?.trim();
     const supportText = supportContact
       ? `Поддержка HESUMI по вопросам оплаты: ${supportContact}. Укажите дату и сумму платежа; не отправляйте коды входа или данные аккаунта.`
