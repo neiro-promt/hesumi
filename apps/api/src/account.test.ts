@@ -4,10 +4,14 @@ import worker from "./index";
 const SECRET = "account-test-session-secret-with-32-bytes";
 
 async function makeSession(telegramId: string): Promise<string> {
-  })).replace(/=/g, "").replaceAll("+", "-").replaceAll("/", "_");
+  const payloadObject = {
     sub: telegramId,
     exp: Math.floor(Date.now() / 1000) + 3600
-  })).replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
+  };
+  const payload = btoa(JSON.stringify(payloadObject))
+    .replace(/=/g, "")
+    .replaceAll("+", "-")
+    .replaceAll("/", "_");
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(SECRET),
@@ -58,7 +62,7 @@ function makeDb() {
 }
 
 describe("GET /api/account", () => {
-  it("returns only the authenticated account's profile, collection, and initialized wallet", async () => {
+  it("returns the authenticated account profile, character collection, and initialized wallet", async () => {
     const token = await makeSession("123456789");
     const env = {
       DB: makeDb(),
