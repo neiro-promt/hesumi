@@ -102,5 +102,6 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function and authenticated `POST /api/characters/evolve` implement the approved stage progression and Coins prices with an idempotent account-owned ledger/wallet/stage transaction.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure daily allowance helper implements the approved 5,000/7,500 limits and computes the usage date in Moscow time; it is not connected to message counting until countability rules are finalized.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** account-owned block storage and APIs are implemented; future random matchmaking and mutual invitations must exclude a pair if either account has blocked the other.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** allowlisted admin endpoints and Mini App dashboard expose account metrics, recent account state, and audited ban/unban controls.
 - **ТРЕБУЕТ РЕШЕНИЯ:** exact countable-message definition, base message-to-progress formula, and initial character grant/selection policy remain unresolved; therefore the webhook does not count messages or award progress.
 - **ТРЕБУЕТ РУЧНОГО ДЕЙСТВИЯ:** Cloudflare D1/Worker setup and deployment, secret configuration, BotFather privacy setting, adding the bot to groups, and Telegram webhook registration have not been performed. See `docs/operations/telegram-webhook.md`.
