@@ -48,6 +48,10 @@ The webhook currently does not increment message counters, award progress, or en
 
 `apps/api/src/domain/message-limits.ts` implements the approved 5,000/7,500 daily account limits and derives the usage-date bucket in `Europe/Moscow` time. It is a pure helper only: it does not decide which Telegram updates are countable and is not yet wired into the webhook.
 
+## Administration
+
+The existing server-side Telegram ID allowlist protects the admin API. `GET /api/admin/overview` now includes account-owned metrics; `GET /api/admin/accounts` lists account state; existing audited `POST /api/admin/users/ban` supports ban/unban. The Mini App displays this dashboard only when both admin endpoints confirm access. Admin IDs are identified in the account list and cannot be moderated through the endpoint.
+
 ## Evolution domain and transaction API
 
 `apps/api/src/domain/evolution.ts` provides a pure, side-effect-free decision function for the approved stage prices. It validates the supplied balance and returns the next stage and remaining balance.
