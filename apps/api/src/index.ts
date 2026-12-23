@@ -1,3 +1,6 @@
+import { evaluateEvolution } from "./domain/evolution";
+import type { CharacterStage } from "./domain/characters";
+
 interface Env {
   DB: D1Database;
   BOT_TOKEN: string;
@@ -111,6 +114,103 @@ async function handleAuth(request: Request, env: Env): Promise<Response> {
   ]);
   const token = await issueSession(identity.telegramId, env.SESSION_SECRET);
   return json({ token, user: { telegramId: identity.telegramId, firstName: identity.firstName } });
+}
+
+async function handleEvolveCharacter(request: Request, env: Env, session: Session): Promise<Response> {
+  let body: { characterInstanceId?: unknown; idempotencyKey?: unknown };
+  try {
+    body = await request.json() as typeof body;
+  } catch {
+    return json({ error: "Invalid JSON" }, 400);
+  }
+  if (typeof body.characterInstanceId !== "string" || body.characterInstanceId.length < 1 || body.characterInstanceId.length > 64) {
+    return json({ error: "Invalid character instance ID" }, 400);
+  }
+  if (typeof body.idempotencyKey !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.idempotencyKey)) {
+    return json({ error: "Invalid idempotency key" }, 400);
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id FROM users WHERE telegram_id = ?"
+  ).bind(session.telegramId).first<{ id: number }>();
+  if (!user) return json({ error: "User not found" }, 404);
+
+  const existingTransaction = await env.DB.prepare(
+    "SELECT reason, amount FROM account_coin_ledger WHERE user_id = ? AND idempotency_key = ?"
+  ).bind(user.id, body.idempotencyKey).first<{ reason: string; amount: number }>();
+  if (existingTransaction) {
+    if (!existingTransaction.reason.startsWith("evolution:" + body.characterInstanceId + ":")) {
+      return json({ error: "Idempotency key has already been used for another transaction" }, 409);
+    }
+    const current = await env.DB.prepare(
+      "SELECT c.id, c.character_id, c.stage, c.is_active, w.balance FROM account_characters c LEFT JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ?"
+    ).bind(body.characterInstanceId, user.id).first<{
+      id: string; character_id: string; stage: CharacterStage; is_active: number; balance: number | null;
+    }>();
+    if (!current) return json({ error: "Character not found" }, 404);
+    return json({
+      evolved: true,
+      alreadyProcessed: true,
+      character: { id: current.id, characterId: current.character_id, stage: current.stage, isActive: current.is_active === 1 },
+      wallet: current.balance === null ? null : { balance: current.balance }
+    });
+  }
+
+  const current = await env.DB.prepare(
+    "SELECT c.id, c.character_id, c.stage, w.balance FROM account_characters c LEFT JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ? AND c.is_active = 1"
+  ).bind(body.characterInstanceId, user.id).first<{
+    id: string; character_id: string; stage: CharacterStage; balance: number | null;
+  }>();
+  if (!current) return json({ error: "Active character not found" }, 404);
+  if (current.balance === null) return json({ error: "Coins wallet is not initialized" }, 409);
+
+  const decision = evaluateEvolution(current.stage, current.balance);
+  if (!decision.ok) {
+    if (decision.reason === "insufficient_coins") {
+      return json({
+        error: "Not enough Coins",
+        requiredCoins: decision.requiredCoins,
+        availableCoins: decision.availableCoins
+      }, 409);
+    }
+    if (decision.reason === "adult_stage") return json({ error: "Character is already at the adult stage" }, 409);
+    return json({ error: "Wallet balance is invalid" }, 500);
+  }
+
+  const reason = `evolution:${current.id}:${current.character_id}:${decision.from}:${decision.to}`;
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO account_coin_ledger (id, user_id, amount, reason, idempotency_key) SELECT ?, c.user_id, ?, ?, ? FROM account_characters c JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ? AND c.is_active = 1 AND c.stage = ? AND w.balance >= ? AND NOT EXISTS (SELECT 1 FROM account_coin_ledger WHERE idempotency_key = ?)"
+    ).bind(crypto.randomUUID(), -decision.cost, reason, body.idempotencyKey, current.id, user.id, decision.from, decision.cost, body.idempotencyKey),
+    env.DB.prepare(
+      "UPDATE account_coin_wallets SET balance = balance - ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND balance >= ? AND changes() = 1"
+    ).bind(decision.cost, user.id, decision.cost),
+    env.DB.prepare(
+      "UPDATE account_characters SET stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ? AND is_active = 1 AND stage = ? AND changes() = 1"
+    ).bind(decision.to, current.id, user.id, decision.from)
+  ]);
+
+  if ((results[0] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Evolution could not be completed. Refresh the account and try again." }, 409);
+  }
+  if ((results[1] as D1Change)?.meta?.changes !== 1 || (results[2] as D1Change)?.meta?.changes !== 1) {
+    return json({ error: "Evolution transaction failed; contact support before retrying." }, 500);
+  }
+
+  const updated = await env.DB.prepare(
+    "SELECT c.id, c.character_id, c.stage, c.is_active, w.balance FROM account_characters c JOIN account_coin_wallets w ON w.user_id = c.user_id WHERE c.id = ? AND c.user_id = ?"
+  ).bind(current.id, user.id).first<{
+    id: string; character_id: string; stage: CharacterStage; is_active: number; balance: number;
+  }>();
+  if (!updated) return json({ error: "Evolution committed but state could not be reloaded" }, 500);
+
+  return json({
+    evolved: true,
+    alreadyProcessed: false,
+    character: { id: updated.id, characterId: updated.character_id, stage: updated.stage, isActive: updated.is_active === 1 },
+    wallet: { balance: updated.balance },
+    spentCoins: decision.cost
+  });
 }
 
 async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
@@ -942,7 +1042,7 @@ export default {
       if (!env.BOT_TOKEN || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       return handleAuth(request, env);
     }
-    if (url.pathname === "/api/account" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
+    if (url.pathname === "/api/account" || url.pathname === "/api/account/primary-group" || url.pathname === "/api/characters/evolve" || url.pathname === "/api/pairs" || url.pathname.startsWith("/api/pairs/") || url.pathname === "/api/pet/care" || url.pathname === "/api/quests" || url.pathname === "/api/quests/complete" || url.pathname === "/api/shop" || url.pathname === "/api/shop/purchase" || url.pathname === "/api/wardrobe" || url.pathname === "/api/wardrobe/equip" || url.pathname === "/api/wardrobe/unequip" || url.pathname === "/api/room" || url.pathname === "/api/room/place" || url.pathname === "/api/room/remove" || url.pathname === "/api/room/theme" || url.pathname === "/api/social" || url.pathname === "/api/social/code" || url.pathname === "/api/social/request" || url.pathname === "/api/social/respond" || url.pathname === "/api/achievements" || url.pathname === "/api/leaderboard" || url.pathname.startsWith("/api/admin/")) {
       if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) return json({ error: "Authentication is not configured with a sufficiently strong session secret" }, 503);
       const session = await authenticate(request, env);
       if (!session) return json({ error: "Unauthorized" }, 401);
@@ -972,6 +1072,7 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/api/account") return handleAccountOverview(env, session);
       if (request.method === "PUT" && url.pathname === "/api/account/primary-group") return handleSelectPrimaryGroup(request, env, session);
+      if (request.method === "POST" && url.pathname === "/api/characters/evolve") return handleEvolveCharacter(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs") return handleCreatePair(env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/accept") return handleAcceptInvite(request, env, session);
       if (request.method === "POST" && url.pathname === "/api/pairs/invite") return handleRotateInvite(env, session);
