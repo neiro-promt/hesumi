@@ -652,3 +652,139 @@ describe("PUT /api/characters/active", () => {
     expect(fake.batches).toHaveLength(0);
   });
 });
+
+
+describe("account-owned blocking APIs", () => {
+  function makeBlockDb(changes = 1) {
+    const queries: string[] = [];
+    const blocks = [
+      { telegram_id: "987654321", first_name: "Blocked user", username: "blocked_user", created_at: "2026-12-23 12:00:00" }
+    ];
+    return {
+      queries,
+      db: {
+        prepare(query: string) {
+          const values: unknown[] = [];
+          return {
+            bind(...args: unknown[]) {
+              values.push(...args);
+              return this;
+            },
+            async first<T>() {
+              if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+              if (query.includes("SELECT id FROM users")) {
+                return (values[0] === "123456789" ? { id: 7 } : { id: 8 }) as T;
+              }
+              return null;
+            },
+            async all<T>() {
+              if (query.includes("FROM account_blocks")) return { results: blocks as T[] };
+              return { results: [] as T[] };
+            },
+            async run() {
+              queries.push(query);
+              return { meta: { changes } };
+            }
+          };
+        }
+      }
+    };
+  }
+
+  it("creates an account block for another existing user", async () => {
+    const fake = makeBlockDb();
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/security/block", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "987654321" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ blocked: true, alreadyBlocked: false });
+    expect(fake.queries[0]).toContain("INSERT OR IGNORE INTO account_blocks");
+  });
+
+  it("reports an already existing block without duplicating it", async () => {
+    const fake = makeBlockDb(0);
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/security/block", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "987654321" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ blocked: true, alreadyBlocked: true });
+  });
+
+  it("prevents self-blocking", async () => {
+    const fake = makeBlockDb();
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/security/block", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "123456789" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(400);
+    expect(fake.queries).toHaveLength(0);
+  });
+
+  it("lists only blocks created by the authenticated account", async () => {
+    const fake = makeBlockDb();
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/security/blocks", {
+        headers: { authorization: "Bearer " + token }
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      blocks: [{
+        telegramId: "987654321",
+        firstName: "Blocked user",
+        username: "blocked_user",
+        createdAt: "2026-12-23 12:00:00"
+      }]
+    });
+  });
+
+  it("removes a block created by the authenticated account", async () => {
+    const fake = makeBlockDb();
+    const token = await makeSession("123456789");
+    const env = { DB: fake.db, SESSION_SECRET: SECRET } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/security/unblock", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "987654321" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ unblocked: true });
+    expect(fake.queries[0]).toContain("DELETE FROM account_blocks");
+  });
+});
