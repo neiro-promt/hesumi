@@ -141,6 +141,21 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         == ("HESUMI group", "supergroup"),
         "Group membership must be scoped to the Telegram account and chat",
     )
+    db.execute("INSERT INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (1, 2)")
+    check(
+        db.execute(
+            "SELECT COUNT(*) FROM account_blocks WHERE (blocker_user_id = 1 AND blocked_user_id = 2) OR (blocker_user_id = 2 AND blocked_user_id = 1)"
+        ).fetchone()[0] == 1,
+        "An account block must exclude the two accounts from mutual matching",
+    )
+    try:
+        db.execute("INSERT INTO account_blocks (blocker_user_id, blocked_user_id) VALUES (1, 1)")
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("An account must not block itself")
+    db.execute("DELETE FROM account_blocks WHERE blocker_user_id = 1 AND blocked_user_id = 2")
+    check(db.execute("SELECT COUNT(*) FROM account_blocks").fetchone()[0] == 0, "An account must be able to remove its own block")
     db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
     try:
         db.execute("INSERT INTO telegram_processed_updates (update_id) VALUES (987654321)")
@@ -155,7 +170,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
 def apply_migrations(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
     migrations = sorted((ROOT / "database" / "migrations").glob("*.sql"))
-    check(len(migrations) == 12, f"Expected 12 migrations, found {len(migrations)}")
+    check(len(migrations) == 13, f"Expected 13 migrations, found {len(migrations)}")
     for migration in migrations:
         db.executescript(migration.read_text(encoding="utf-8"))
     violations = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -557,7 +572,7 @@ def main() -> None:
     )
     check(db.execute("SELECT COUNT(*) FROM admin_audit_log WHERE target_id = '1002'").fetchone()[0] == 1, "Admin actions should be auditable")
     check(not db.execute("PRAGMA foreign_key_check").fetchall(), "Foreign keys must remain valid after moderation operations")
-    print("D1/config checks passed: 12 migrations, account profiles/characters/wallets/daily usage, Telegram group membership/update deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
+    print("D1/config checks passed: 13 migrations, account profiles/characters/wallets/daily usage/blocks, Telegram group membership/update deduplication and cleanup schedule, plus legacy pair flows, care, quests, shop, rooms, social, achievements, leaderboard and moderation.")
 
 
 if __name__ == "__main__":
