@@ -1189,6 +1189,7 @@ describe("POST /api/characters/choose-starter", () => {
     expect(fake.acquisitions).toHaveLength(1);
     expect(fake.batchCalls).toBe(1);
     expect(fake.queries.some((query) => query.includes("account_coin_wallets"))).toBe(false);
+    expect(fake.queries.some((query) => query.includes("account_coin_ledger"))).toBe(false);
   });
 
   it("returns the same starter on a retry without creating another character or history row", async () => {
