@@ -278,7 +278,7 @@ def validate_account_owned_schema(db: sqlite3.Connection) -> None:
         (update_id, chat_id, message_id, user_id, usage_scope, usage_date, counted)
         SELECT 900001, '-1001234567890', 20000, 1, 'account', '2026-12-23', 0 WHERE changes() = 1"""
     )
-    db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, now_ms, now_ms, now_ms, now_ms))
+    db.execute(account_counter_sql, (1, "Europe/Amsterdam", "2026-12-23", reset_at, 1, "Europe/Amsterdam", now_ms, now_ms, now_ms, now_ms))
     check(
         db.execute("SELECT counted_messages FROM account_message_usage_state WHERE user_id = 1").fetchone()[0] == 5000,
         "Duplicate update/message delivery must not increase the daily counter",
