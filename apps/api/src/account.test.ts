@@ -933,3 +933,96 @@ describe("account admin endpoints", () => {
     expect(response.status).toBe(403);
   });
 });
+
+
+describe("admin account moderation", () => {
+  function makeModerationDb() {
+    const batches: number[] = [];
+    return {
+      batches,
+      db: {
+        prepare(query: string) {
+          return {
+            bind(..._values: unknown[]) { return this; },
+            async first<T>() {
+              if (query.includes("SELECT is_banned FROM users")) return { is_banned: 0 } as T;
+              if (query.includes("SELECT id FROM users")) return { id: 8 } as T;
+              return null;
+            }
+          };
+        },
+        async batch(statements: unknown[]) {
+          batches.push(statements.length);
+          return [{ meta: { changes: 1 } }, { meta: { changes: 1 } }];
+        }
+      }
+    };
+  }
+
+  it("bans an account with a reason and writes the audit batch", async () => {
+    const fake = makeModerationDb();
+    const token = await makeSession("123456789");
+    const env = {
+      DB: fake.db,
+      SESSION_SECRET: SECRET,
+      ADMIN_TELEGRAM_IDS: "123456789"
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/admin/users/ban", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "987654321", banned: true, reason: "Repeated spam" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ updated: true, banned: true });
+    expect(fake.batches).toEqual([2]);
+  });
+
+  it("requires a reason before banning", async () => {
+    const fake = makeModerationDb();
+    const token = await makeSession("123456789");
+    const env = {
+      DB: fake.db,
+      SESSION_SECRET: SECRET,
+      ADMIN_TELEGRAM_IDS: "123456789"
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/admin/users/ban", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "987654321", banned: true, reason: "  " })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(400);
+    expect(fake.batches).toHaveLength(0);
+  });
+
+  it("prevents moderation of allowlisted admin accounts", async () => {
+    const fake = makeModerationDb();
+    const token = await makeSession("123456789");
+    const env = {
+      DB: fake.db,
+      SESSION_SECRET: SECRET,
+      ADMIN_TELEGRAM_IDS: "123456789,987654321"
+    } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const response = await worker.fetch(
+      new Request("https://hesumi.test/api/admin/users/ban", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ telegramId: "987654321", banned: true, reason: "Repeated spam" })
+      }),
+      env
+    );
+
+    expect(response.status).toBe(400);
+    expect(fake.batches).toHaveLength(0);
+  });
+});
