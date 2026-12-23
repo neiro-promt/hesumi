@@ -136,6 +136,7 @@ describe("Telegram Stars payment webhook", () => {
       db: {
         prepare(query: string) {
           const statement = {
+            query,
             values: [] as unknown[],
             bind(...values: unknown[]) { this.values = values; return this; },
             async first<T>() {
