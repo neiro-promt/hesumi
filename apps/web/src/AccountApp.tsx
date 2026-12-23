@@ -36,6 +36,7 @@ type AdminAccount = {
   first_name: string;
   username: string | null;
   is_banned: number;
+  is_admin: boolean;
   banned_reason: string | null;
   primary_group_id: string | null;
   total_counted_messages: number;
@@ -557,8 +558,8 @@ export default function AccountApp() {
                       <span>Coins: {managed.coin_balance ?? "кошелёк не создан"}</span>
                       <span>Сообщения: {managed.total_counted_messages}</span>
                     </div>
-                    {managed.telegram_id === account.telegramId ? (
-                      <small className="admin-self-label">ТВОЙ АДМИН-АККАУНТ</small>
+                    {managed.is_admin ? (
+                      <small className="admin-self-label">{managed.telegram_id === account.telegramId ? "ТВОЙ АДМИН-АККАУНТ" : "АДМИНИСТРАТОР"}</small>
                     ) : (
                       <button
                         className={managed.is_banned === 1 ? "admin-unban-button" : "admin-ban-button"}
