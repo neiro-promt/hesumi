@@ -535,6 +535,10 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
     ? env.DB.prepare(
       `INSERT INTO telegram_group_message_usage_state (chat_id, time_zone, usage_date, counted_messages, reset_at_ms)
        SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM telegram_group_settings WHERE chat_id = ? AND time_zone = ?)
+         AND EXISTS (SELECT 1 FROM account_plus_subscriptions s JOIN account_profiles p ON p.user_id = s.user_id
+           WHERE p.primary_group_id = ? AND s.provider = 'telegram_stars' AND s.status = 'active'
+             AND s.starts_at <= CURRENT_TIMESTAMP AND s.expires_at > CURRENT_TIMESTAMP)
        ON CONFLICT(chat_id) DO UPDATE SET
          usage_date = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE telegram_group_message_usage_state.usage_date END,
          counted_messages = CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 1 ELSE telegram_group_message_usage_state.counted_messages + 1 END,
@@ -542,10 +546,11 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
          time_zone = excluded.time_zone,
          updated_at = CURRENT_TIMESTAMP
        WHERE CASE WHEN telegram_group_message_usage_state.reset_at_ms <= ? THEN 0 ELSE telegram_group_message_usage_state.counted_messages END < 7500`
-    ).bind(chatId, timeZone, usageDate, resetAt, nowMs, nowMs, nowMs, nowMs)
+    ).bind(chatId, timeZone, usageDate, resetAt, chatId, timeZone, chatId, nowMs, nowMs, nowMs, nowMs)
     : env.DB.prepare(
       `INSERT INTO account_message_usage_state (user_id, time_zone, usage_date, counted_messages, reset_at_ms)
        SELECT ?, ?, ?, 1, ? WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM account_profiles WHERE user_id = ? AND time_zone = ?)
        ON CONFLICT(user_id) DO UPDATE SET
          usage_date = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN excluded.usage_date ELSE account_message_usage_state.usage_date END,
          counted_messages = CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 1 ELSE account_message_usage_state.counted_messages + 1 END,
@@ -553,7 +558,7 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
          time_zone = excluded.time_zone,
          updated_at = CURRENT_TIMESTAMP
        WHERE CASE WHEN account_message_usage_state.reset_at_ms <= ? THEN 0 ELSE account_message_usage_state.counted_messages END < 5000`
-    ).bind(account.id, timeZone, usageDate, resetAt, nowMs, nowMs, nowMs, nowMs);
+    ).bind(account.id, timeZone, usageDate, resetAt, account.id, timeZone, nowMs, nowMs, nowMs, nowMs);
 
   const countResults = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO telegram_processed_updates (update_id) VALUES (?)")
