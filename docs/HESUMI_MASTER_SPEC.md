@@ -99,6 +99,6 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** authenticated `GET /api/account` returns the account profile, groups observed by the bot, owned characters, and wallet state.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `PUT /api/account/primary-group` lets an authenticated account select any group already observed for that account; the selection can be changed without a cooldown.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** `POST /api/telegram/webhook` validates Telegram's webhook secret header and registers group/supergroup membership without persisting message content.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function implements the approved stage progression and Coins prices without inventing persistence or starting balances.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** a pure evolution decision function and authenticated `POST /api/characters/evolve` implement the approved stage progression and Coins prices with an idempotent account-owned ledger/wallet/stage transaction.
 - **ТРЕБУЕТ РЕШЕНИЯ:** exact countable-message definition, base message-to-progress formula, and initial character grant/selection policy remain unresolved; therefore the webhook does not count messages or award progress.
 - **ТРЕБУЕТ РУЧНОГО ДЕЙСТВИЯ:** Cloudflare D1/Worker setup and deployment, secret configuration, BotFather privacy setting, adding the bot to groups, and Telegram webhook registration have not been performed. See `docs/operations/telegram-webhook.md`.
