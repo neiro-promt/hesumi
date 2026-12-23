@@ -22,7 +22,8 @@
 - **УТВЕРЖДЕНО:** Plus-лимит 7 500 — один общий счётчик на основную Telegram-группу, не умножаемый на количество Plus-участников; сброс в 00:00 по часовому поясу, заданному для этой группы.
 - **УТВЕРЖДЕНО:** часовой пояс группы задаётся при настройке и должен подтверждаться администратором/создателем Telegram-группы. Если timezone Plus-группы не настроен, Plus-счётчик не должен молча использовать UTC или МСК.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Free-счётчик использует accountId + account timezone; Plus-счётчик — primaryGroupId + group timezone. Валидировать IANA timezone на сервере; не доверять произвольным клиентским датам.
-- **ТРЕБУЕТ ТЕХНИЧЕСКОЙ НАСТРОЙКИ:** статус Plus должен подтверждаться серверной подпиской/entitlement, не клиентским полем. Платёжная интеграция пока не утверждена и не подключена.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** сервер проверяет Plus только по записи account_plus_subscriptions (provider telegram_stars, status active, starts_at <= now, expires_at > now); client flags не используются. Если нет действующей записи, применяется Free.
+- **ТРЕБУЕТ РЕАЛИЗАЦИИ:** Telegram Stars invoice/checkout, pre_checkout_query, verified successful_payment, продление и запись entitlement. До появления платёжного потока Plus не активируется автоматически; тестовые или фиктивные подписки не создавать.
 - **УТВЕРЖДЕНО:** после достижения лимита личный прогресс соответствующего лимита останавливается; общая статистика чата продолжает расти.
 - **УТВЕРЖДЕНО:** прогресс не сбрасывается при переходе в другой чат.
 - **УТВЕРЖДЕНО:** считать обычные текстовые сообщения, пользовательские сообщения с медиа/подписью, стикеры, GIF, голосовые/видеосообщения и другие реальные пользовательские типы сообщений; пересылка от реального пользователя считается одним сообщением.
@@ -30,7 +31,12 @@
 - **УТВЕРЖДЕНО:** один Telegram message update — максимум одно засчитываемое сообщение; повторная обработка update/message не создаёт повторный прогресс; удаление после отправки не вызывает повторного начисления.
 - **УТВЕРЖДЕНО:** учитывать только события, фактически доставленные Telegram Bot API; историю до подключения бота не импортировать.
 - **ТРЕБУЕТ РЕШЕНИЯ:** точная формула перевода сообщений в XP/прогресс и правила округления для базового начисления. Не выводить формулу самостоятельно.
-- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** обработка Telegram webhook должна быть идемпотентной; повторная доставка одного update не должна начислять прогресс повторно.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Telegram webhook классифицирует допустимые реальные message updates, резервирует update_id и пару chat_id/message_id, атомарно увеличивает счётчик только ниже лимита. Повторные webhook/message ID не создают повторный прогресс.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** содержимое сообщений, подписи, file IDs и media metadata не сохраняются. Сохраняются только идентификаторы для дедупликации, владелец, scope, usage date и факт подсчёта.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Free usage state хранится отдельно на аккаунт; Plus usage state — отдельно на Telegram-группу. Общий Plus pool активируется, если хотя бы у одного аккаунта, для которого эта группа является основной, есть действующая серверная Plus-запись; все сообщения основной группы расходуют один pool.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** account IANA timezone хранится в account_profiles; timezone группы — в telegram_group_settings. Mini App определяет timezone устройства при первой настройке, пользователь может изменить её. Group timezone изменяет только Telegram-администратор, подтверждённый Bot API getChatMember.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** при изменении timezone текущий использованный лимит сохраняется; reset instant переносится на следующую локальную полночь нового timezone. DST учитывается через расчёт реальной даты/границы, не фиксированное UTC-смещение.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** если Plus-группа не настроила timezone, webhook временно отвечает 503 и не фиксирует update ID, чтобы Telegram мог повторить доставку после настройки.
 
 ## 3. Персонажи и эволюция
 
@@ -158,3 +164,15 @@
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** unique update_id и атомарная запись счётчика предотвращают повторное начисление при повторной доставке.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** текущая базовая формула перевода сообщений в XP/эволюционный прогресс не утверждена; можно хранить pending message progress, но нельзя самостоятельно назначать XP/Coins.
 - **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** для получения обычных сообщений в группе нужен отключённый Privacy Mode или права администратора; после изменения Privacy Mode бота нужно повторно добавить в группу. История до подключения бота недоступна.
+
+
+## 12. Telegram webhook counting implementation status
+
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** additive migration 0015 adds account/group timezone configuration, account/group usage state, message deduplication and a server-owned Plus subscription table. Existing 14 migrations and all legacy tables remain unchanged.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** webhook registration and message counting run on the Worker; the final dedupe + counter + account progress update is one D1 batch. It does not award XP or Coins and does not change the message-to-XP formula.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** user timezone can be set through Mini App/API. The first Mini App visit saves the device IANA timezone only when the account has never explicitly configured one. UTC is the server default.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** group timezone setting calls Telegram Bot API getChatMember and accepts only creator/administrator status. Bot must be administrator to reliably verify group members.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** Plus entitlement is read from account_plus_subscriptions and checked for provider, status, start and expiry. Duplicate charge IDs and idempotency keys are constrained by D1.
+- **ТРЕБУЕТ РЕАЛИЗАЦИИ:** actual Telegram Stars payment checkout/invoice, pre-checkout validation, verified payment event processing and renewal. The subscription table is intentionally empty until a real payment flow exists; no paid services or fake entitlements were introduced.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** webhook must be registered manually with HTTPS URL, TELEGRAM_WEBHOOK_SECRET and allowed_updates including message. Privacy Mode must be disabled or bot must be admin; historical messages are not available.
+- **ТЕХНИЧЕСКАЯ РЕАЛИЗАЦИЯ:** message dedup records are retained for 30 days and processed update IDs for 2 days by the Worker cron; no message body is retained.
