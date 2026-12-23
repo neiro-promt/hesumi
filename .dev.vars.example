@@ -7,3 +7,5 @@ ADMIN_TELEGRAM_IDS=
 TELEGRAM_API_MODE=production
 # Support contact shown by the /paysupport command (e.g. @your_support_account)
 SUPPORT_CONTACT=
+# Comma-separated exact browser origins allowed to call the Worker (local Vite proxy does not require CORS).
+WEB_APP_ORIGINS=http://localhost:5173
