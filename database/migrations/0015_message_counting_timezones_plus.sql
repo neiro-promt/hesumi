@@ -4,6 +4,9 @@
 ALTER TABLE account_profiles
   ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC';
 
+ALTER TABLE account_profiles
+  ADD COLUMN time_zone_set_at TEXT;
+
 CREATE TABLE telegram_group_settings (
   chat_id TEXT PRIMARY KEY,
   time_zone TEXT NOT NULL,
