@@ -87,6 +87,7 @@ describe("GET /api/account", () => {
         totalCountedMessages: 540,
         pendingMessages: 40
       },
+      groups: [],
       characters: [
         {
           id: "char-1",
