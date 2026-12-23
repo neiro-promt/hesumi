@@ -594,10 +594,16 @@ export default function AccountApp() {
               <span className="heading-stamp">✦</span>
             </div>
             <div className={accountData.plus.active ? "plus-status active" : "plus-status"}>
-              <strong>{accountData.plus.active ? "PLUS АКТИВЕН" : "БЕСПЛАТНЫЙ АККАУНТ"}</strong>
+              <strong>{accountData.plus.active
+                ? "PLUS АКТИВЕН"
+                : accountData.plusPayments.some((payment) => payment.status === "paid")
+                  ? "СРОК PLUS ЗАВЕРШИЛСЯ"
+                  : "БЕСПЛАТНЫЙ АККАУНТ"}</strong>
               <span>{accountData.plus.active && accountData.plus.expiresAt
                 ? `Действует до ${new Date(accountData.plus.expiresAt.replace(" ", "T") + "Z").toLocaleString()}`
-                : "Открой больше возможностей вместе с HESUMI."}</span>
+                : accountData.plusPayments.some((payment) => payment.status === "paid")
+                  ? "Предыдущий оплаченный период завершён. Можно подключить Plus снова."
+                  : "Открой больше возможностей вместе с HESUMI."}</span>
             </div>
             <div className="plus-price"><strong>200</strong><span>⭐ Telegram Stars</span><small>30 дней доступа · разовая оплата</small></div>
             <ul className="plus-benefits">
