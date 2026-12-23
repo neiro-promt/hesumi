@@ -349,6 +349,56 @@ describe("POST /api/telegram/webhook", () => {
     await expect(response.json()).resolves.toEqual({ ok: true, duplicate: true, registered: true, counted: false });
   });
 
+  it("uses one shared group counter when at least one group member has active server-side Plus", async () => {
+    const fake = makeWebhookDb({ plus: true, groupTimeZone: "Europe/Amsterdam" });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: 987654329 })
+    }), env);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ counted: true, scope: "group", limit: 7500 });
+    expect(fake.calls[5].query).toContain("telegram_group_message_usage_state");
+    expect(fake.calls[5].query).toContain("7500");
+  });
+
+  it("does not fall back to a personal Free counter when a Plus group timezone is missing", async () => {
+    const fake = makeWebhookDb({ plus: true, groupTimeZone: null });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: 987654330 })
+    }), env);
+    await expect(response.json()).resolves.toMatchObject({ counted: false, reason: "plus_group_timezone_not_configured" });
+    expect(fake.calls).toHaveLength(4);
+  });
+
+  it("does not count messages outside the account's selected primary group", async () => {
+    const fake = makeWebhookDb({ primaryGroupId: "-1009999999999" });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: 987654331 })
+    }), env);
+    await expect(response.json()).resolves.toMatchObject({ counted: false, reason: "not_primary_group" });
+    expect(fake.calls).toHaveLength(4);
+  });
+
+  it("deduplicates the Telegram chat/message pair even if a different update ID is received", async () => {
+    const fake = makeWebhookDb({ messageInsertChanges: 0 });
+    const env = { DB: fake.db, TELEGRAM_WEBHOOK_SECRET: webhookSecret } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://hesumi.test/api/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": webhookSecret },
+      body: JSON.stringify({ ...update, update_id: 987654332 })
+    }), env);
+    await expect(response.json()).resolves.toMatchObject({ counted: false, scope: "account", limit: 5000 });
+    expect(fake.calls[4].query).toContain("INSERT OR IGNORE INTO telegram_counted_messages");
+  });
+
   it("rejects requests with an incorrect webhook secret", async () => {
     const fake = makeWebhookDb();
     const env = {
