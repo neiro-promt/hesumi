@@ -602,9 +602,9 @@ export default function AccountApp() {
             <div className="plus-price"><strong>200</strong><span>⭐ Telegram Stars</span><small>30 дней доступа · разовая оплата</small></div>
             <ul className="plus-benefits">
               <li>7 500 сообщений в сутки на всю основную группу</li>
-              <li>Совместные игры с другими пользователями Plus</li>
+              <li>Совместные игры с другими пользователями Plus — откроются после запуска игровых комнат.</li>
               <li>250 Coins за каждую подтверждённую покупку или продление Plus</li>
-              <li>Выбор редкого предмета по действующим правилам Plus</li>
+              <li>Выбор редкого предмета из трёх новых — после запуска каталога Plus-наград.</li>
             </ul>
             <p className="plus-no-renew">Автоматическое продление отключено. Следующий платёж — только по твоему действию.</p>
             <button className="plus-buy-button" disabled={busy || plusCheckoutBusy} onClick={() => void purchasePlus()}>
